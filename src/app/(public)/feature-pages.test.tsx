@@ -41,6 +41,15 @@ describe("public feature pages", () => {
       const schema = JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)![1]);
       expect(schema["@graph"][0].url).toBe(canonical);
       expect(schema["@graph"][1].itemListElement[1].item).toBe(canonical);
+      const faqSchema = Array.from(html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g))
+        .map((match) => JSON.parse(match[1]))
+        .find((node) => node["@type"] === "FAQPage");
+      expect(faqSchema.mainEntity.length).toBeGreaterThan(0);
+      const visibleText = html.replace(/<script[\s\S]*?<\/script>/g, "").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+      for (const entry of faqSchema.mainEntity) {
+        expect(visibleText).toContain(entry.name);
+        expect(visibleText).toContain(entry.acceptedAnswer.text);
+      }
       expect(html).toContain('href="/ai-chatbot-for-small-business"');
       expect(html).toContain('href="/ai-receptionist-for-small-business"');
       expect(html).toContain('href="/missed-call-text-back"');

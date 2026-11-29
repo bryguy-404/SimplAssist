@@ -70,6 +70,16 @@ export function FeatureSteps({ title, steps }: { title: string; steps: readonly 
 export function FeatureFaqs({ title, faqs }: { title: string; faqs: readonly { question: string; answer: string }[] }) {
   return (
     <section className="py-14 sm:py-20">
+      {/* Mirrors the visible questions below so the two can never disagree. */}
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: serializeJsonLd({
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        mainEntity: faqs.map(({ question, answer }) => ({
+          "@type": "Question",
+          name: question,
+          acceptedAnswer: { "@type": "Answer", text: answer },
+        })),
+      }) }} />
       <h2 className={sectionHeading}>{title}</h2>
       <div className="mt-8 grid gap-4">
         {faqs.map(({ question, answer }) => (

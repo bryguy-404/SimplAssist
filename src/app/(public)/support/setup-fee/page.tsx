@@ -22,6 +22,7 @@ const linkClass = `${inlineLink} underline-offset-2 hover:underline`;
 export const metadata: Metadata = {
   title: `The $${FEE} setup fee, explained — SimplAssist`,
   description: `Every detail of SimplAssist's one-time $${FEE} setup and SMS activation fee: carrier registration, The Campaign Registry, compliance pages, and why it is non-refundable.`,
+  alternates: { canonical: "/support/setup-fee" },
 };
 
 /** Bolded lead-in for a definition-style paragraph. */

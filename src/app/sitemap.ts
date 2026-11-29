@@ -8,6 +8,7 @@ const SITEMAP_PATHS = [
   "/ai-chatbot-for-small-business",
   "/ai-receptionist-for-small-business",
   "/ai-receptionist-for-plumbing-and-hvac",
+  "/ai-receptionist-for-moving-companies",
   "/pricing",
   "/support",
   "/support/setup-fee",

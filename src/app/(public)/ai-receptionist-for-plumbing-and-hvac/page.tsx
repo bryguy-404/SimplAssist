@@ -135,7 +135,7 @@ export default function PlumbingHvacPage() {
           </ul>
           {available ? <Link href="/signup" className={btnPrimary}>Get started with Full Suite</Link> : <FullSuiteWaitlistButton className={btnPrimary} />}
           <p className={`mt-5 text-xs leading-5 ${body}`}>{FULL_SUITE_USAGE_NOTE}</p>
-          <Link href="/#pricing" className={`${inlineLink} mt-5 inline-block underline underline-offset-4`}>Compare all plans</Link>
+          <Link href="/pricing" className={`${inlineLink} mt-5 inline-block underline underline-offset-4`}>Compare all plans</Link>
         </div>
       </section>
 

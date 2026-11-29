@@ -42,6 +42,7 @@ export function MarketingFooter() {
           <Link href="/ai-receptionist-for-small-business" className={navLink}>SimplAssist Voice</Link>
           <Link href="/ai-receptionist-for-plumbing-and-hvac" className={navLink}>Plumbing &amp; HVAC</Link>
           <Link href="/ai-receptionist-for-moving-companies" className={navLink}>Moving companies</Link>
+          <Link href="/ai-receptionist-for-electricians" className={navLink}>Electricians</Link>
           <Link href="/pricing" className={navLink}>Pricing</Link>
           <Link href="/support" className={navLink}>Support</Link>
           <Link href="/privacy" className={navLink}>Privacy</Link>

@@ -13,9 +13,9 @@ beforeEach(() => {
   mocks.send.mockResolvedValue({ data: { id: "provider-id" }, error: null });
 });
 
-it("sends the rating, comment and business to Bryan with a stable retry key", async () => {
+it("sends the rating, comment and business to the support inbox with a stable retry key", async () => {
   await deliverFeedbackEmail("response");
-  expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({ to: "bryan@simplassist.com", replyTo: "owner@example.test",
+  expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({ to: "support@simplassist.com", replyTo: "owner@example.test",
     text: "Business: Test Shop\nFrom: owner@example.test\nRating: Great\n\nFast setup" }),
     expect.objectContaining({ idempotencyKey: "dashboard-feedback/response" }));
   expect(mocks.eq).toHaveBeenCalledWith("id", "response");

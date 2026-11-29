@@ -4,6 +4,11 @@ import { describe, expect, it } from "vitest";
 type RouteInventory = {
   path: string;
   methods: Array<"GET" | "POST" | "PATCH" | "DELETE">;
+  /**
+   * For a route whose handler awaits nothing itself and only returns a shared
+   * helper's result: the helper that must run the gate before anything else.
+   */
+  delegatesTo?: { module: string; path: string; fn: string };
 };
 
 const REQUIRED_ROUTES: RouteInventory[] = [
@@ -17,7 +22,30 @@ const REQUIRED_ROUTES: RouteInventory[] = [
     path: "./calendar/events/route.ts",
     methods: ["GET", "POST", "PATCH", "DELETE"],
   },
-  { path: "./conversations/[id]/route.ts", methods: ["DELETE"] },
+  { path: "./conversations/route.ts", methods: ["GET"] },
+  {
+    path: "./conversations/route.ts",
+    methods: ["DELETE"],
+    delegatesTo: {
+      module: "@/lib/conversations/delete.server",
+      path: "../../lib/conversations/delete.server.ts",
+      fn: "deleteConversationsFromRequest",
+    },
+  },
+  {
+    path: "./conversations/[id]/route.ts",
+    methods: ["DELETE"],
+    delegatesTo: {
+      module: "@/lib/conversations/delete.server",
+      path: "../../lib/conversations/delete.server.ts",
+      fn: "deleteConversations",
+    },
+  },
+  { path: "./conversations/[id]/bookings/route.ts", methods: ["GET"] },
+  { path: "./conversations/[id]/keep/route.ts", methods: ["PATCH"] },
+  { path: "./conversations/[id]/spam/route.ts", methods: ["PATCH"] },
+  { path: "./conversations/[id]/voice/route.ts", methods: ["GET"] },
+  { path: "./conversations/[id]/voice/transcript/route.ts", methods: ["GET"] },
   { path: "./google/auth/route.ts", methods: ["GET"] },
   { path: "./google/complete/route.ts", methods: ["GET"] },
   { path: "./google/disconnect/route.ts", methods: ["POST"] },
@@ -34,6 +62,7 @@ const REQUIRED_ROUTES: RouteInventory[] = [
   { path: "./scrape/route.ts", methods: ["POST"] },
   { path: "./settings/call-forwarding/route.ts", methods: ["POST"] },
   { path: "./settings/call-forwarding/nudge/route.ts", methods: ["POST"] },
+  { path: "./settings/call-screening/route.ts", methods: ["GET", "PATCH"] },
   { path: "./settings/business-info/route.ts", methods: ["POST"] },
   { path: "./settings/compliance/route.ts", methods: ["POST"] },
   { path: "./settings/goal/route.ts", methods: ["POST"] },
@@ -53,7 +82,7 @@ function routeSource(relativePath: string): string {
 }
 
 function handlerSource(source: string, method: string): string {
-  const marker = `export async function ${method}`;
+  const marker = `export async function ${method}(`;
   const start = source.indexOf(marker);
   if (start === -1) return "";
 
@@ -68,10 +97,22 @@ describe("authenticated API workspace-access inventory", () => {
   for (const route of REQUIRED_ROUTES) {
     for (const method of route.methods) {
       it(`${method} ${route.path} gates before every other awaited operation`, () => {
-        const handler = handlerSource(routeSource(route.path), method);
-        const gate = handler.search(/await require(?:Fresh)?WorkspaceRouteAccess\(\)/);
-
+        const source = routeSource(route.path);
+        let handler = handlerSource(source, method);
         expect(handler).not.toBe("");
+
+        if (route.delegatesTo) {
+          // The route may not do any awaited work of its own before handing
+          // off; the gate is then checked inside the shared helper instead.
+          const { module, path, fn } = route.delegatesTo;
+          expect(source).toContain(`import { ${fn} } from "${module}";`);
+          expect(handler).not.toContain("await ");
+          expect(handler).toContain(`return ${fn}(`);
+          handler = handlerSource(routeSource(path), fn);
+          expect(handler).not.toBe("");
+        }
+
+        const gate = handler.search(/await require(?:Fresh)?WorkspaceRouteAccess\(\)/);
         expect(gate).toBeGreaterThan(-1);
         expect(gate).toBe(handler.indexOf("await "));
       });

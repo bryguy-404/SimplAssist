@@ -154,6 +154,13 @@ describe("bulk deletion boundaries", () => {
     expect(response.status).toBe(400);
     expect(mocks.from).not.toHaveBeenCalled();
   });
+  it("checks workspace access before reading the request body", async () => {
+    mocks.access.mockResolvedValue({ ok: false, response: NextResponse.json({ error: "access" }, { status: 401 }) });
+    const request = new NextRequest("http://localhost/api/conversations", { method: "DELETE", body: "{" });
+    expect((await bulkDelete(request)).status).toBe(401);
+    expect(request.bodyUsed).toBe(false);
+    expect(mocks.from).not.toHaveBeenCalled();
+  });
   it("normalizes duplicate UUIDs before checking ownership", async () => {
     const { lookup } = setup();
     expect((await bulk([SMS, SMS.toUpperCase()])).status).toBe(200);

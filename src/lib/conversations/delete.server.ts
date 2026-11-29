@@ -8,17 +8,40 @@ import {
   isEntitlementResolutionError,
   resolveBusinessEntitlements,
 } from "@/lib/billing/entitlements";
+import type { ResolvedWorkspaceAccess } from "@/lib/customer/workspaceAccess.server";
 import { requireFreshWorkspaceRouteAccess } from "@/lib/customer/workspaceRouteResponse.server";
 import { inboxFolders } from "./inbox";
 import { MAX_CONVERSATION_DELETE_BATCH } from "./deletion";
 
 const idsSchema = z.array(z.string().uuid()).min(1).max(MAX_CONVERSATION_DELETE_BATCH);
 
-/** Both deletion routes use the same authorization and completed-call checks. */
-export async function deleteConversations(input: unknown, expectedFolder?: unknown) {
+/** Single deletion: the access check runs before anything else. */
+export async function deleteConversations(input: unknown) {
+  const workspace = await requireFreshWorkspaceRouteAccess();
+  if (!workspace.ok) return workspace.response;
+  return deleteForWorkspace(workspace.access, input);
+}
+
+/** Bulk deletion: the access check runs before the request body is read. */
+export async function deleteConversationsFromRequest(request: Request) {
   const workspace = await requireFreshWorkspaceRouteAccess();
   if (!workspace.ok) return workspace.response;
 
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid deletion request." }, { status: 400 });
+  }
+  return deleteForWorkspace(workspace.access, body?.ids, body?.folder);
+}
+
+/** Both deletion routes use the same authorization and completed-call checks. */
+async function deleteForWorkspace(
+  access: ResolvedWorkspaceAccess,
+  input: unknown,
+  expectedFolder?: unknown,
+) {
   const parsed = idsSchema.safeParse(input);
   const folder = z.enum(inboxFolders).optional().safeParse(expectedFolder);
   if (!parsed.success || !folder.success) {
@@ -28,7 +51,7 @@ export async function deleteConversations(input: unknown, expectedFolder?: unkno
     );
   }
   const ids = Array.from(new Set(parsed.data.map((id) => id.toLowerCase())));
-  const { business } = workspace.access;
+  const { business } = access;
   const supabase = await createClient();
   const { data: conversations, error: lookupError } = await supabase
     .from("conversations")
@@ -104,7 +127,7 @@ export async function deleteConversations(input: unknown, expectedFolder?: unkno
   const { data: deleted, error } = await supabaseAdmin.rpc(folder.data ? "delete_inbox_folder_items" : "delete_inbox_conversations", {
     ...(folder.data ? { p_folder: folder.data } : {}),
     p_business_id: business.id,
-    p_owner_id: workspace.access.user.id,
+    p_owner_id: access.user.id,
     p_ids: ids,
   });
   if (error) {

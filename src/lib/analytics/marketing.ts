@@ -6,6 +6,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/ai-receptionist-for-small-business": "AI Receptionist for Small Business | SimplAssist",
   "/ai-receptionist-for-plumbing-and-hvac": "AI Receptionist for Plumbing and HVAC | SimplAssist",
   "/ai-receptionist-for-moving-companies": "AI Receptionist for Moving Companies | SimplAssist",
+  "/ai-receptionist-for-electricians": "AI Receptionist for Electricians | SimplAssist",
   "/missed-call-text-back": "Missed Call Text Back: How It Works & Pricing | SimplAssist",
   "/pricing": "Pricing: AI Receptionist, Text Back & Chat | SimplAssist",
   "/support": "Support | SimplAssist",

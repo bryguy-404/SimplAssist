@@ -65,7 +65,7 @@ export default function VoicePage() {
           ))}
         </div>
         <p className={`mt-5 text-sm leading-6 ${body}`}>After-hours or unanswered-call forwarding from your existing line depends on your phone provider. Confirm the routing during setup; business hours saved in SimplAssist do not switch forwarding on or off.</p>
-        <p className={`mt-5 leading-7 ${body}`}>See how a <Link href="/ai-receptionist-for-plumbing-and-hvac" className={`${inlineLink} underline underline-offset-4`}>plumbing or HVAC business</Link> or a <Link href="/ai-receptionist-for-moving-companies" className={`${inlineLink} underline underline-offset-4`}>moving company</Link> could use SimplAssist.</p>
+        <p className={`mt-5 leading-7 ${body}`}>See how a <Link href="/ai-receptionist-for-plumbing-and-hvac" className={`${inlineLink} underline underline-offset-4`}>plumbing or HVAC business</Link>, a <Link href="/ai-receptionist-for-moving-companies" className={`${inlineLink} underline underline-offset-4`}>moving company</Link>, or an <Link href="/ai-receptionist-for-electricians" className={`${inlineLink} underline underline-offset-4`}>electrician</Link> could use SimplAssist.</p>
       </section>
 
       <FeatureSteps title="What happens when someone calls?" steps={[

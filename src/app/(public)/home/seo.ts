@@ -11,6 +11,14 @@ const fullSuitePricingCopy = `${FULL_SUITE_PACKAGE_SUMMARY} ${isPlanAvailable("f
 
 export const SITE_ORIGIN = "https://simplassist.com";
 
+// Public profiles that describe the same company. Search engines and AI
+// answers use these to tie the site to its listings elsewhere. Add a
+// directory here only once its page is live.
+export const ORGANIZATION_PROFILE_URLS = [
+  "https://www.linkedin.com/company/simplassist",
+  "https://www.crunchbase.com/organization/simplassist",
+];
+
 export const HOME_TITLE =
   "SimplAssist — Missed-Call Text Back for Small Businesses";
 
@@ -293,6 +301,7 @@ export function getHomepageJsonLd(chatOnlyPublicLaunchEnabled = false) {
         name: "SimplAssist",
         url: `${SITE_ORIGIN}/`,
         logo: `${SITE_ORIGIN}/logo-light.png`,
+        sameAs: ORGANIZATION_PROFILE_URLS,
       },
       {
         "@type": "SoftwareApplication",

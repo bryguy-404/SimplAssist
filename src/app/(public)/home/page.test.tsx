@@ -472,6 +472,10 @@ describe("homepage JSON-LD", () => {
       name: "SimplAssist",
       url: "https://simplassist.com/",
       logo: "https://simplassist.com/logo-light.png",
+      sameAs: [
+        "https://www.linkedin.com/company/simplassist",
+        "https://www.crunchbase.com/organization/simplassist",
+      ],
     });
 
     const application = data["@graph"].find(

@@ -6,7 +6,8 @@
   redirects to `/` and must not be used in canonical metadata or new public links.
 - The curated corporate sitemap contains exactly `/`,
   `/missed-call-text-back`, `/ai-chatbot-for-small-business`, `/ai-receptionist-for-small-business`,
-  `/ai-receptionist-for-plumbing-and-hvac`, `/pricing`,
+  `/ai-receptionist-for-plumbing-and-hvac`,
+  `/ai-receptionist-for-moving-companies`, `/pricing`,
   `/support`, `/support/setup-fee`, `/privacy`, and `/terms`.
 - Public customer pages at `/c/[slug]` and their privacy/terms children may be
   indexed, but are intentionally omitted from the corporate sitemap.
@@ -27,7 +28,7 @@ content is ever served in production, and `noindex` is authoritative for Google.
 
 ## Rules for future SEO work
 
-1. **Sitemap** (`src/app/sitemap.ts`): keep the explicit ten-entry corporate
+1. **Sitemap** (`src/app/sitemap.ts`): keep the explicit eleven-entry corporate
    allowlist above. Never include `/c/*`, `/demo/*`, or `/home-v2`, and never
    generate the sitemap by crawling the route tree (gated and customer-owned
    routes exist in the tree and would leak into it).
@@ -39,5 +40,9 @@ content is ever served in production, and `noindex` is authoritative for Google.
    `notFound()` guard in `generateMetadata` + the component (copy
    `src/app/demo/_lib/guard.ts`), set `robots: { index: false, follow: false }`
    metadata, never link to them from public pages, and add them to the table above.
-4. Dashboard/auth pages (`(dashboard)`, onboarding, etc.) are behind auth redirects,
+4. **Analytics** (`src/lib/analytics/marketing.ts`): page views are measured
+   only on paths listed in `PAGE_TITLES`. When a public marketing page is added
+   to the sitemap, add it there too, or it will collect no analytics.
+   `marketing.test.ts` fails if a sitemap page is missing from the list.
+5. Dashboard/auth pages (`(dashboard)`, onboarding, etc.) are behind auth redirects,
    carry metadata-level `noindex` protection, and are disallowed in `robots.ts`.

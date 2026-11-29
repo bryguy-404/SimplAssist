@@ -45,6 +45,7 @@ export function FeatureMenu() {
           </Link>
         ))}
         <Link href="/ai-receptionist-for-plumbing-and-hvac" onClick={() => ref.current?.removeAttribute("open")} className="block rounded-xl px-4 py-3 text-sm font-semibold text-stone-700 hover:bg-stone-200/60 dark:text-stone-200 dark:hover:bg-white/10">For plumbing &amp; HVAC</Link>
+        <Link href="/ai-receptionist-for-moving-companies" onClick={() => ref.current?.removeAttribute("open")} className="block rounded-xl px-4 py-3 text-sm font-semibold text-stone-700 hover:bg-stone-200/60 dark:text-stone-200 dark:hover:bg-white/10">For moving companies</Link>
         <Link href="/pricing" onClick={() => ref.current?.removeAttribute("open")} className="block rounded-xl px-4 py-3 text-sm font-semibold text-stone-700 hover:bg-stone-200/60 dark:text-stone-200 dark:hover:bg-white/10">Compare all plans</Link>
       </div>
     </details>

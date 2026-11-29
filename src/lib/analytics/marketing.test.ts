@@ -44,6 +44,15 @@ describe("marketing analytics boundaries", () => {
     expect(isMarketingLocation("simplassist.com", "/signup")).toBe(true);
   });
 
+  it("measures every page listed in the corporate sitemap", async () => {
+    const { isMarketingLocation } = await import("./marketing");
+    const { default: sitemap } = await import("../../app/sitemap");
+    for (const { url } of sitemap()) {
+      const path = new URL(url).pathname;
+      expect(isMarketingLocation("simplassist.com", path), path).toBe(true);
+    }
+  });
+
   it("deduplicates page views, strips sensitive URL data, and sends only defined signup metadata", async () => {
     const analytics = await import("./marketing");
     analytics.saveAnalyticsConsent("granted");

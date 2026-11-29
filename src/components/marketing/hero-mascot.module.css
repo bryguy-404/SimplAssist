@@ -1,0 +1,195 @@
+/* Homepage headline mascot: the logo's orange dot is the dot of the "i" in
+   "Stop losing". It hops in across the headline and settles on the "i". From
+   then on the shared MascotDot (components/mascot) does the idle behaviour.
+   hero-mascot.tsx measures where the letters are; the entrance duration here
+   pairs with ENTER_MS in that file.
+
+   Every length is in em of the headline's font size, so the dot scales with
+   the headline on any screen. The numbers are Geist ExtraBold's own shapes:
+   the "i" stem tops out at 0.54em above the baseline and its dot sits between
+   0.60em and 0.73em. Only transform and opacity are animated. */
+
+.word {
+  white-space: nowrap;
+}
+
+/* The real letter stays in the page text. Its own dot is clipped off so the
+   mascot can stand in for it. With line-height 1 the baseline sits 0.853em
+   below the top of this box, which puts the cut 0.57em above the baseline. */
+.stem {
+  display: inline-block;
+  line-height: 1;
+  clip-path: inset(0.283em -0.1em -0.25em -0.1em);
+}
+
+/* A zero-size box whose bottom edge rests on the text baseline, right where
+   the "i" starts. */
+.anchor {
+  position: relative;
+  display: inline-block;
+  width: 0;
+  height: 0;
+  vertical-align: baseline;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Where the dot rests: centred over the stem, a hair above it. */
+.track {
+  position: absolute;
+  left: -0.0225em;
+  bottom: 0.575em;
+  z-index: 2;
+  width: 0.34em;
+  height: 0.34em;
+  pointer-events: none;
+}
+
+/* Nested boxes keep each motion simple: the runner moves sideways, the hopper
+   moves up and down (and squashes), the spinner turns. */
+.runner,
+.hopper,
+.spinner {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.hopper {
+  transform-origin: 50% 100%;
+}
+
+/* The face itself is the shared MascotDot, which also owns everything the dot
+   does once it is standing still. It fills the resting spot exactly. */
+.track .face {
+  display: block;
+  pointer-events: auto;
+}
+
+/* ---------- Before the entrance ---------- */
+.phrase[data-act="wait"] .hopper {
+  opacity: 0;
+}
+
+.phrase[data-act] .runner,
+.phrase[data-act] .hopper,
+.phrase[data-act] .spinner {
+  will-change: transform;
+}
+
+/* ---------- Entrance: drop onto the first letter, hop along, land ---------- */
+.phrase[data-act="enter"] .runner {
+  animation: enter-run 2600ms linear both;
+}
+
+.phrase[data-act="enter"] .hopper {
+  animation: enter-hop 2600ms both;
+}
+
+.phrase[data-act="enter"] .spinner {
+  animation: enter-spin 2600ms both;
+}
+
+@keyframes enter-run {
+  0%,
+  15% {
+    transform: translateX(var(--x0, -3em));
+  }
+  36%,
+  41% {
+    transform: translateX(var(--x1, -2em));
+  }
+  60%,
+  65% {
+    transform: translateX(var(--x2, -1em));
+  }
+  88%,
+  100% {
+    transform: none;
+  }
+}
+
+@keyframes enter-hop {
+  0% {
+    opacity: 0;
+    transform: translateY(calc(var(--y0, 0em) - 1.3em)) scale(0.92, 1.1);
+    animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.3);
+  }
+  5% {
+    opacity: 1;
+  }
+  11% {
+    opacity: 1;
+    transform: translateY(var(--y0, 0em)) scale(1.24, 0.72);
+    animation-timing-function: ease-out;
+  }
+  15% {
+    transform: translateY(var(--y0, 0em)) scale(1.06, 0.92);
+    animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1);
+  }
+  25.5% {
+    transform: translateY(calc(var(--y0, 0em) - 0.42em)) scale(0.95, 1.07);
+    animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.3);
+  }
+  36% {
+    transform: translateY(var(--y1, 0em)) scale(1.2, 0.76);
+    animation-timing-function: ease-out;
+  }
+  41% {
+    transform: translateY(var(--y1, 0em)) scale(1.06, 0.92);
+    animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1);
+  }
+  50.5% {
+    transform: translateY(calc(var(--y2, 0em) - 0.36em)) scale(0.95, 1.07);
+    animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.3);
+  }
+  60% {
+    transform: translateY(var(--y2, 0em)) scale(1.2, 0.76);
+    animation-timing-function: ease-out;
+  }
+  65% {
+    transform: translateY(var(--y2, 0em)) scale(1.08, 0.9);
+    animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1);
+  }
+  76.5% {
+    transform: translateY(-0.78em) scale(0.95, 1.06);
+    animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.3);
+  }
+  88% {
+    transform: translateY(0) scale(1.3, 0.68);
+    animation-timing-function: ease-out;
+  }
+  94% {
+    transform: translateY(-0.05em) scale(0.95, 1.06);
+    animation-timing-function: ease-in-out;
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* A full turn during the last, biggest leap. */
+@keyframes enter-spin {
+  0%,
+  65% {
+    transform: none;
+    animation-timing-function: ease-in-out;
+  }
+  88%,
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .phrase *,
+  .phrase[data-act] * {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .phrase[data-act="wait"] .hopper {
+    opacity: 1;
+  }
+}

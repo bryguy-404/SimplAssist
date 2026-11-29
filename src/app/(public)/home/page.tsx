@@ -31,6 +31,7 @@ import {
   smsActivationFeeLabel,
 } from "@/lib/billing/publicPlanCatalog";
 import { PlanComparisonCell } from "@/components/marketing/plan-comparison-cell";
+import { HeroMascotPhrase } from "@/components/marketing/hero-mascot";
 import { OpenChatButton } from "./open-chat-button";
 import { HomepageChatWidget } from "./homepage-chat-widget";
 import cardStyles from "./card-interactions.module.css";
@@ -300,7 +301,8 @@ export default function HomePage() {
                 </span>
                 {" "}
                 <span className="block text-[clamp(40px,6vw,68px)] font-extrabold leading-[1.02] tracking-[-0.05em]">
-                  Stop losing <span className={accentText}>money</span>{" "}
+                  <HeroMascotPhrase />{" "}
+                  <span className={accentText}>money</span>{" "}
                   <br className="hidden sm:block" />
                   to missed calls.
                 </span>

@@ -78,7 +78,7 @@ describe("DEFAULT_BRAND", () => {
       ).origin,
       logoLightUrl: "/logo-light.png",
       logoDarkUrl: "/logo-dark.png",
-      faviconUrl: "/favicon-2.png",
+      faviconUrl: "/favicon-mascot.png",
       colors: {
         primary: "#ea580c",
         primaryHover: "#c2410c",

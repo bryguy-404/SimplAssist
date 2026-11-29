@@ -62,8 +62,8 @@ export async function generateMetadata(): Promise<Metadata> {
     ...(!isPartner
       ? {
           icons: {
-            icon: [{ url: "/favicon-2.png", type: "image/png" }],
-            apple: [{ url: "/favicon-2.png", type: "image/png" }],
+            icon: [{ url: "/favicon-mascot.png", type: "image/png", sizes: "192x192" }],
+            apple: [{ url: "/apple-touch-icon.png", type: "image/png", sizes: "180x180" }],
           },
         }
       : brand.faviconUrl

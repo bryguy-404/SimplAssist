@@ -125,8 +125,8 @@ describe("generateMetadata branding", () => {
         images: ["/social-preview.png"],
       },
       icons: {
-        icon: [{ url: "/favicon-2.png", type: "image/png" }],
-        apple: [{ url: "/favicon-2.png", type: "image/png" }],
+        icon: [{ url: "/favicon-mascot.png", type: "image/png", sizes: "192x192" }],
+        apple: [{ url: "/apple-touch-icon.png", type: "image/png", sizes: "180x180" }],
       },
     });
   });
@@ -158,7 +158,7 @@ describe("generateMetadata branding", () => {
     expect(metadata.twitter).not.toHaveProperty("images");
     expect(metadata).not.toHaveProperty("robots");
     expect(JSON.stringify(metadata)).not.toContain("/social-preview.png");
-    expect(JSON.stringify(metadata)).not.toContain("/favicon-2.png");
+    expect(JSON.stringify(metadata)).not.toContain("/favicon-mascot.png");
   });
 
   it("marks a pending partner preview private without default asset fallbacks", async () => {
@@ -187,7 +187,7 @@ describe("generateMetadata branding", () => {
     expect(metadata.twitter).not.toHaveProperty("images");
     expect(JSON.stringify(metadata)).not.toContain("SimplAssist");
     expect(JSON.stringify(metadata)).not.toContain("social-preview.png");
-    expect(JSON.stringify(metadata)).not.toContain("favicon-2.png");
+    expect(JSON.stringify(metadata)).not.toContain("favicon-mascot.png");
   });
 
   it("keeps default assets but noindexes an unknown-brand preview", async () => {
@@ -205,7 +205,7 @@ describe("generateMetadata branding", () => {
     ]);
     expect(metadata).toMatchObject({
       icons: {
-        icon: [{ url: "/favicon-2.png", type: "image/png" }],
+        icon: [{ url: "/favicon-mascot.png", type: "image/png", sizes: "192x192" }],
       },
       robots: { index: false, follow: false },
     });

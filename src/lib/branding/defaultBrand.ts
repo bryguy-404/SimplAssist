@@ -45,7 +45,7 @@ export const DEFAULT_BRAND: PublicBrand = {
   publicOrigin: getCanonicalAppOrigin(),
   logoLightUrl: "/logo-light.png",
   logoDarkUrl: "/logo-dark.png",
-  faviconUrl: "/favicon-2.png",
+  faviconUrl: "/favicon-mascot.png",
   colors: {
     primary: "#ea580c",
     primaryHover: "#c2410c",

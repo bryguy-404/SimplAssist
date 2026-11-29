@@ -475,6 +475,7 @@ describe("homepage JSON-LD", () => {
       sameAs: [
         "https://www.linkedin.com/company/simplassist",
         "https://www.crunchbase.com/organization/simplassist",
+        "https://www.g2.com/products/simplassist/reviews",
       ],
     });
 

@@ -15,7 +15,7 @@ export function MarketingHeader() {
       <div className="flex items-center gap-5">
         <FeatureMenu />
         <Link href="/#how-it-works" className={`${navLink} hidden lg:block`}>How It Works</Link>
-        <Link href="/#pricing" className={`${navLink} hidden md:block`}>Pricing</Link>
+        <Link href="/pricing" className={`${navLink} hidden md:block`}>Pricing</Link>
       </div>
       <div className="flex items-center gap-2 sm:gap-3">
         <ThemeToggleV2 />

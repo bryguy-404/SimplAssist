@@ -109,7 +109,7 @@ export default function WebsiteChatPage() {
       <FeatureFaqs title="Website chatbot questions, answered." faqs={faqs} />
       <section className={`${tile} p-6 sm:p-8`}>
         <h2 className="text-2xl font-bold">Help customers who reach out by phone, too.</h2>
-        <p className={`mt-4 max-w-3xl leading-7 ${body}`}>Explore <Link href="/#missed-call-text-back" className={`${inlineLink} underline`}>missed-call text back</Link> for automatic SMS follow-up, or <Link href="/ai-receptionist-for-small-business" className={`${inlineLink} underline`}>SimplAssist Voice</Link> for natural phone conversations with your callers. Those features are available on separate plans.</p>
+        <p className={`mt-4 max-w-3xl leading-7 ${body}`}>Explore <Link href="/missed-call-text-back" className={`${inlineLink} underline`}>missed-call text back</Link> for automatic SMS follow-up, or <Link href="/ai-receptionist-for-small-business" className={`${inlineLink} underline`}>SimplAssist Voice</Link> for natural phone conversations with your callers. Those features are available on separate plans.</p>
       </section>
     </FeaturePage>
   );

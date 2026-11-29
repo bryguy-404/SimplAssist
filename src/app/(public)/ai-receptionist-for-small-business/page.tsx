@@ -98,7 +98,7 @@ export default function VoicePage() {
           <h2 className={sectionHeading}>Voice, text, and website chat in Full Suite.</h2>
           <p className={`mt-5 leading-7 ${body}`}>Some customers prefer to type. Others want to call and explain what they need. Full Suite gives your business both options, with conversations and follow-up managed from the same dashboard.</p>
           <p className={`mt-4 leading-7 ${body}`}>Start with your business profile, services, FAQs, and AI settings. Connect Google Calendar if you want appointment booking. Voice requires an active, approved account, an assigned number, and Voice mode enabled.</p>
-          <Link href="/#pricing" className={`${inlineLink} mt-6 inline-block underline underline-offset-4`}>Compare Full Suite with all other plans</Link>
+          <Link href="/pricing" className={`${inlineLink} mt-6 inline-block underline underline-offset-4`}>Compare Full Suite with all other plans</Link>
         </div>
         <div className={`${tile} p-6 sm:p-8`}>
           <p className={`text-sm font-bold ${accentText}`}>FULL SUITE{available ? "" : " · COMING SOON"}</p>

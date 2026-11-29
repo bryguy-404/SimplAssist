@@ -64,7 +64,7 @@ describe("missed-call text back landing page", () => {
     expect(html).toContain('href="/support/setup-fee"');
     expect(html).toContain('href="/ai-chatbot-for-small-business"');
     expect(html).toContain('href="/ai-receptionist-for-small-business"');
-    expect(html).toContain('href="/#pricing"');
+    expect(html).toContain('href="/pricing"');
     expect(html).toContain('id="how-it-works"');
   });
 

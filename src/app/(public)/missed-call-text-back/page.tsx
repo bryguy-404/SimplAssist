@@ -185,7 +185,7 @@ export default function MissedCallTextBackPage() {
           <h2 className={sectionHeading}>One plan for missed calls, texts, and website chat.</h2>
           <p className={`mt-5 leading-7 ${body}`}>SMS + Web Chat covers the customers who call and the ones who visit your website. Missed callers get a text, website visitors get a chat widget, and every conversation is in the same inbox.</p>
           <p className={`mt-4 leading-7 ${body}`}>There are no contracts, and you can cancel anytime. The setup fee is non-refundable once carrier registration begins, because it pays for that registration.</p>
-          <Link href="/#pricing" className={`${inlineLink} mt-6 inline-block underline underline-offset-4`}>Compare all plans</Link>
+          <Link href="/pricing" className={`${inlineLink} mt-6 inline-block underline underline-offset-4`}>Compare all plans</Link>
         </div>
         <div className={`${tile} p-6 sm:p-8`}>
           <p className={`text-sm font-bold ${accentText}`}>SMS + WEB CHAT</p>

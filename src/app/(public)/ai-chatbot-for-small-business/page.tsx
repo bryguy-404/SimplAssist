@@ -94,7 +94,7 @@ export default function WebsiteChatPage() {
               ...(chatOnly ? [`${replies} completed AI replies per month on Chat Only`] : ["AI text conversations with SMS + Web Chat"]),
             ].map((item) => <li key={item} className="flex gap-3 text-sm leading-6"><Check aria-hidden="true" className={`mt-0.5 h-5 w-5 shrink-0 ${accentText}`} />{item}</li>)}
           </ul>
-          <Link href="/#pricing" className={`${inlineLink} mt-7 inline-block underline underline-offset-4`}>Compare plan pricing and allowances</Link>
+          <Link href="/pricing" className={`${inlineLink} mt-7 inline-block underline underline-offset-4`}>Compare plan pricing and allowances</Link>
         </div>
       </section>
 

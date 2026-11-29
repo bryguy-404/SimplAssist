@@ -11,6 +11,7 @@ describe("search-engine metadata routes", () => {
       { url: "https://simplassist.com/ai-chatbot-for-small-business" },
       { url: "https://simplassist.com/ai-receptionist-for-small-business" },
       { url: "https://simplassist.com/ai-receptionist-for-plumbing-and-hvac" },
+      { url: "https://simplassist.com/pricing" },
       { url: "https://simplassist.com/support" },
       { url: "https://simplassist.com/support/setup-fee" },
       { url: "https://simplassist.com/privacy" },

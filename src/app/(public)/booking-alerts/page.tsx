@@ -9,6 +9,7 @@ import { SUPPORT_EMAIL } from '@/lib/support/constants';
 export const metadata: Metadata = {
   title: 'SimplAssist Business Text Alerts',
   description: 'Learn how business account holders opt in to SimplAssist texts for confirmed bookings and website links sent to callers.',
+  alternates: { canonical: '/booking-alerts' },
 };
 
 export default function BookingAlertsPage() {

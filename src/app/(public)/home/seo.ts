@@ -23,7 +23,7 @@ export const HOME_DEFINITION =
 export const CHAT_ONLY_HOME_TITLE = HOME_TITLE;
 
 export const CHAT_ONLY_HOME_DESCRIPTION =
-  `Website chat for small businesses from $${SUBSCRIPTION_PLANS.chat_only.price}/month. Organize customer conversations, add missed-call texting, or explore Full Suite phone answering.`;
+  `Missed-call text back, AI text conversations, website chat, and appointment booking for small businesses. Website chat from $${SUBSCRIPTION_PLANS.chat_only.price}/month; texting from $${SUBSCRIPTION_PLANS.sms_and_chat.price}/month.`;
 
 export const CHAT_ONLY_HOME_DEFINITION =
   `SimplAssist is a missed call text back service for small businesses. SMS + Web Chat at $${SUBSCRIPTION_PLANS.sms_and_chat.price}/month adds AI text conversations, website chat, and Google Calendar booking. For website chat on its own, Chat Only is $${SUBSCRIPTION_PLANS.chat_only.price}/month with 200 completed AI replies and no setup fee. Full Suite adds SimplAssist Voice, so callers can have a spoken conversation, ask questions, and get help booking appointments.`;

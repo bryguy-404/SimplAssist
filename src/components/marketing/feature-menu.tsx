@@ -35,7 +35,7 @@ export function FeatureMenu() {
       </summary>
       <div className="absolute -left-24 top-full mt-3 w-64 rounded-2xl border border-stone-200 bg-[#faf8f4] p-2 shadow-xl dark:border-white/15 dark:bg-[#171719] sm:left-0">
         {[
-          { href: "/#missed-call-text-back", label: "Missed-call text back", detail: "Keep missed callers in the conversation" },
+          { href: "/missed-call-text-back", label: "Missed-call text back", detail: "Keep missed callers in the conversation" },
           { href: "/ai-chatbot-for-small-business", label: "Website chat", detail: "Answer questions and book appointments" },
           { href: "/ai-receptionist-for-small-business", label: "SimplAssist Voice", detail: "Have a real conversation with callers" },
         ].map(({ href, label, detail }) => (

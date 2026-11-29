@@ -121,7 +121,7 @@ export default function PlumbingHvacPage() {
           <h2 className={sectionHeading}>Keep your team in charge of the job.</h2>
           <p className={`mt-5 leading-7 ${body}`}>SimplAssist handles the first conversation. Your team handles diagnosis, job-specific pricing, dispatch, and the work itself. Keep your established emergency contact route available for urgent requests.</p>
           <p className={`mt-4 leading-7 ${body}`}>Calendar booking uses Google Calendar, so the available times need to reflect what your business can offer. SimplAssist does not connect to your field-service dispatch software or transfer live calls to a technician.</p>
-          <p className={`mt-5 leading-7 ${body}`}>Prefer to follow up by text? <Link href="/#missed-call-text-back" className={`${inlineLink} underline underline-offset-4`}>Explore missed-call text back</Link> or <Link href="/ai-chatbot-for-small-business" className={`${inlineLink} underline underline-offset-4`}>website chat</Link>.</p>
+          <p className={`mt-5 leading-7 ${body}`}>Prefer to follow up by text? <Link href="/missed-call-text-back" className={`${inlineLink} underline underline-offset-4`}>Explore missed-call text back</Link> or <Link href="/ai-chatbot-for-small-business" className={`${inlineLink} underline underline-offset-4`}>website chat</Link>.</p>
         </div>
         <div className={`${tile} p-6 sm:p-8`}>
           <p className={`text-sm font-bold ${accentText}`}>FULL SUITE{available ? "" : " · COMING SOON"}</p>

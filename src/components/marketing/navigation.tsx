@@ -37,7 +37,7 @@ export function MarketingFooter() {
           <p className="mt-2 text-xs leading-5 text-stone-500 dark:text-stone-400">&copy; {new Date().getFullYear()} SimplAssist, a product of Arambula Ventures LLC.</p>
         </div>
         <nav aria-label="Footer navigation" className="flex flex-wrap gap-x-5 gap-y-3">
-          <Link href="/#missed-call-text-back" className={navLink}>Missed-call text back</Link>
+          <Link href="/missed-call-text-back" className={navLink}>Missed-call text back</Link>
           <Link href="/ai-chatbot-for-small-business" className={navLink}>Website chat</Link>
           <Link href="/ai-receptionist-for-small-business" className={navLink}>SimplAssist Voice</Link>
           <Link href="/ai-receptionist-for-plumbing-and-hvac" className={navLink}>Plumbing &amp; HVAC</Link>

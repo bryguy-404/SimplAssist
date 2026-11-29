@@ -118,7 +118,7 @@ export default function VoicePage() {
       <FeatureFaqs title="How SimplAssist Voice works." faqs={faqs} />
       <section className={`${tile} p-6 sm:p-8`}>
         <h2 className="text-2xl font-bold">Choose the way your customers reach you.</h2>
-        <p className={`mt-4 max-w-3xl leading-7 ${body}`}>Explore <Link href="/#missed-call-text-back" className={`${inlineLink} underline`}>missed-call text back</Link> for SMS follow-up, or learn how our <Link href="/ai-chatbot-for-small-business" className={`${inlineLink} underline`}>website chatbot for small businesses</Link> answers visitors who prefer to type.</p>
+        <p className={`mt-4 max-w-3xl leading-7 ${body}`}>Explore <Link href="/missed-call-text-back" className={`${inlineLink} underline`}>missed-call text back</Link> for SMS follow-up, or learn how our <Link href="/ai-chatbot-for-small-business" className={`${inlineLink} underline`}>website chatbot for small businesses</Link> answers visitors who prefer to type.</p>
       </section>
     </FeaturePage>
   );

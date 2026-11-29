@@ -52,7 +52,7 @@ describe("public feature pages", () => {
       }
       expect(html).toContain('href="/ai-chatbot-for-small-business"');
       expect(html).toContain('href="/ai-receptionist-for-small-business"');
-      expect(html).toContain('href="/#missed-call-text-back"');
+      expect(html).toContain('href="/missed-call-text-back"');
     }
     expect(pages[0].metadata.alternates?.canonical).not.toBe(pages[1].metadata.alternates?.canonical);
   });

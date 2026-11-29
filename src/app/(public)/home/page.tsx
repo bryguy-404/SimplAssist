@@ -809,6 +809,7 @@ export default function HomePage() {
             ))}
           </ol>
           <p className={`${body} mt-6 text-sm leading-6`}>Prefer a spoken conversation? <Link href="/ai-receptionist-for-small-business" className={`${inlineLink} underline underline-offset-4`}>SimplAssist Voice answers callers on Full Suite.</Link></p>
+          <p className={`${body} mt-3 text-sm leading-6`}><Link href="/missed-call-text-back" className={`${inlineLink} underline underline-offset-4`}>Read the full guide to missed-call text back</Link>, including setup with your existing number and what the text says.</p>
         </section>
 
         {/* ── Features ── */}

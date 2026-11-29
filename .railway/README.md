@@ -46,11 +46,10 @@ the change you meant to make.
 
 ## Status on 2026-11-29
 
-- The four workers: `plan` reports "already up to date" (no changes).
-- The website: `plan` refuses to run while the service still has its
-  config-file path (`/railway.toml`) set. That path has to be cleared first
-  (`railway config migrate cutover`, reversible with
-  `railway config migrate undo`, no redeploy). Until then nothing here applies
-  to the website.
-- Do not delete `railway.toml` until after that step. Deleting it first makes
-  the next website build fail to find its config file.
+- The website's config-file path (`/railway.toml`) was cleared with
+  `railway config migrate cutover`. No service reads a config-file path now.
+- `plan` reports "already up to date" for all five services, so nothing has
+  needed applying.
+- The four `railway*.toml` files were then removed from the repository. Only
+  the website ever read one; the workers' settings were always stored in
+  Railway itself.

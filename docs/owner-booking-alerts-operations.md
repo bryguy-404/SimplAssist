@@ -34,9 +34,10 @@ release. No historical bookings or legacy sign-up texts are backfilled.
    `/settings#booking-alerts` but clearly disables activation. `/booking-alerts`
    explains the program publicly; privacy and terms have separate owner-alert
    sections. Existing tenant/demo messaging stays on its current endpoints.
-3. Deploy one independent Railway worker with `railway.booking-alert-worker.toml`.
-   For a newly created Railway service, apply the same build/start/health/restart
-   values directly to its service settings. Railway rejected assigning a TOML
+3. Deploy one independent Railway worker. Its build/start/health/restart values
+   live in the Railway service settings and are mirrored in `.railway/railway.ts`
+   (the old `railway.booking-alert-worker.toml` was removed in November 2026;
+   it was never read by the production worker). Railway rejected assigning a TOML
    config file to the new production worker on September 24, 2026 because Config
    as Code is deprecated for new services. Do not let it inherit the web app's
    `npm start` command or `/api/health` healthcheck. The production worker uses

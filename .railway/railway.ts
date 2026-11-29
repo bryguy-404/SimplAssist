@@ -1,5 +1,5 @@
 // Railway settings for every SimplAssist service, in Railway's
-// "Infrastructure as Code" format. This replaces the railway.toml files,
+// "Infrastructure as Code" format. This replaced the railway.toml files,
 // which Railway is retiring.
 //
 // Railway does NOT read this file when it deploys. It only takes effect when
@@ -30,7 +30,7 @@ export default defineRailway(() => {
     healthcheck: "/api/health",
     healthcheckTimeout: 300,
     replicas: { [REGION]: 1 },
-    // Carried over from railway.toml: retry up to 10 times after a crash.
+    // Carried over from the old railway.toml: retry up to 10 times after a crash.
     deploy: { restartPolicyType: "ON_FAILURE", restartPolicyMaxRetries: 10 },
     domains: ["app.alphadogagency.ai", "simplassist.com", "www.simplassist.com"],
     networking: { privateNetworkEndpoint: "simplassist" },

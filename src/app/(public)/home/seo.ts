@@ -17,6 +17,7 @@ export const SITE_ORIGIN = "https://simplassist.com";
 export const ORGANIZATION_PROFILE_URLS = [
   "https://www.linkedin.com/company/simplassist",
   "https://www.crunchbase.com/organization/simplassist",
+  "https://www.g2.com/products/simplassist/reviews",
 ];
 
 export const HOME_TITLE =

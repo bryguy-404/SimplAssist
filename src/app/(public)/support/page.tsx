@@ -38,6 +38,13 @@ export async function generateMetadata(): Promise<Metadata> {
   return {
     title: `Support — ${brand.name}`,
     description,
+    // /support?category=… variants are the same page; point them at one URL.
+    alternates: {
+      canonical: new URL(
+        "/support",
+        brand.publicOrigin ?? getCanonicalAppOrigin(),
+      ).toString(),
+    },
   };
 }
 

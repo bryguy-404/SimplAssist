@@ -105,6 +105,7 @@ describe("support metadata", () => {
       title: "Support — SimplAssist",
       description:
         "Get help with billing, phone number registration, or anything else.",
+      alternates: { canonical: "https://simplassist.com/support" },
     });
   });
 
@@ -113,6 +114,7 @@ describe("support metadata", () => {
 
     await expect(generateMetadata()).resolves.toMatchObject({
       title: "Support — Alpha Dog Agency",
+      alternates: { canonical: "https://app.alphadogagency.ai/support" },
     });
   });
 });

@@ -50,11 +50,13 @@ the secret values in logs, screenshots, or this repository.
 
 ## Railway worker
 
-Create a separate service from the same repository and select
-`railway.scan-worker.toml` as its config file. The service runs
+Create a separate service from the same repository. Its settings live in the
+Railway service settings and are mirrored under `simplassist-scan-worker` in
+`.railway/railway.ts` (the old `railway.scan-worker.toml` and the web
+service's `railway.toml` were removed in November 2026). The service runs
 `npm run start:scan-worker`, exposes `/health`, and processes at most two scans
-concurrently. Do not replace the web service's existing `railway.toml` with the
-worker config.
+concurrently. Do not give it the web service's `npm start` command or
+`/api/health` healthcheck.
 
 The health response proves that the process is accepting work; it does not
 prove Firecrawl, Anthropic, or Supabase can complete a scan. Confirm a canary

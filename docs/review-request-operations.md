@@ -80,7 +80,9 @@ flags and protected Telnyx identifiers belong on the **web service**, where
 those routes execute. The scheduler needs the canonical application URL and
 matching worker token. Setting provider flags only on the scheduler has no effect.
 
-Deploy the dedicated worker using `railway.review-worker.toml`. It starts
+Deploy the dedicated worker with the settings recorded for
+`simplassist-review-worker` in `.railway/railway.ts` (the old
+`railway.review-worker.toml` was removed in November 2026). It starts
 `scripts/review-worker.ts`; no public request or contact-import path sends mail.
 Set canonical HTTPS `NEXT_PUBLIC_APP_URL` and identical
 `REVIEWS_WORKER_TOKEN` (at least 32 characters) on the web app and worker.

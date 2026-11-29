@@ -82,7 +82,7 @@ describe("Phase 2 Diff 8 settings theme inventory", () => {
 
     expect(complianceSource).toContain('title="SimplAssist-hosted (default)"');
     expect(complianceSource).toContain(
-      "We generate and host your privacy policy and terms at SimplAssist URLs.",
+      'description="We generate and host your privacy policy and terms at SimplAssist URLs and automatically include these links in your carrier registration."',
     );
     expect(complianceSource.match(/SimplAssist/g)).toHaveLength(2);
   });

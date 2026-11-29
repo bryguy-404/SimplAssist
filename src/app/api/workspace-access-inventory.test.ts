@@ -22,6 +22,16 @@ const REQUIRED_ROUTES: RouteInventory[] = [
     path: "./calendar/events/route.ts",
     methods: ["GET", "POST", "PATCH", "DELETE"],
   },
+  { path: "./conversations/route.ts", methods: ["GET"] },
+  {
+    path: "./conversations/route.ts",
+    methods: ["DELETE"],
+    delegatesTo: {
+      module: "@/lib/conversations/delete.server",
+      path: "../../lib/conversations/delete.server.ts",
+      fn: "deleteConversationsFromRequest",
+    },
+  },
   {
     path: "./conversations/[id]/route.ts",
     methods: ["DELETE"],
@@ -31,6 +41,11 @@ const REQUIRED_ROUTES: RouteInventory[] = [
       fn: "deleteConversations",
     },
   },
+  { path: "./conversations/[id]/bookings/route.ts", methods: ["GET"] },
+  { path: "./conversations/[id]/keep/route.ts", methods: ["PATCH"] },
+  { path: "./conversations/[id]/spam/route.ts", methods: ["PATCH"] },
+  { path: "./conversations/[id]/voice/route.ts", methods: ["GET"] },
+  { path: "./conversations/[id]/voice/transcript/route.ts", methods: ["GET"] },
   { path: "./google/auth/route.ts", methods: ["GET"] },
   { path: "./google/complete/route.ts", methods: ["GET"] },
   { path: "./google/disconnect/route.ts", methods: ["POST"] },
@@ -47,6 +62,7 @@ const REQUIRED_ROUTES: RouteInventory[] = [
   { path: "./scrape/route.ts", methods: ["POST"] },
   { path: "./settings/call-forwarding/route.ts", methods: ["POST"] },
   { path: "./settings/call-forwarding/nudge/route.ts", methods: ["POST"] },
+  { path: "./settings/call-screening/route.ts", methods: ["GET", "PATCH"] },
   { path: "./settings/business-info/route.ts", methods: ["POST"] },
   { path: "./settings/compliance/route.ts", methods: ["POST"] },
   { path: "./settings/goal/route.ts", methods: ["POST"] },
@@ -66,7 +82,7 @@ function routeSource(relativePath: string): string {
 }
 
 function handlerSource(source: string, method: string): string {
-  const marker = `export async function ${method}`;
+  const marker = `export async function ${method}(`;
   const start = source.indexOf(marker);
   if (start === -1) return "";
 

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { deleteConversations } from "@/lib/conversations/delete.server";
+import { deleteConversationsFromRequest } from "@/lib/conversations/delete.server";
 import { requireFreshWorkspaceRouteAccess } from "@/lib/customer/workspaceRouteResponse.server";
 import { decodeInboxCursor, inboxQuerySchema, readInboxPage } from "@/lib/conversations/inbox.server";
 
@@ -19,11 +19,5 @@ export async function GET(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  let body;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid deletion request." }, { status: 400 });
-  }
-  return deleteConversations(body?.ids, body?.folder);
+  return deleteConversationsFromRequest(request);
 }

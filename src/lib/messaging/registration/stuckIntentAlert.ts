@@ -43,10 +43,16 @@ async function withinDeadline(context: string, work: () => Promise<void>): Promi
   }
 }
 
+const SELF_CLEARING_STAMP = "(expected to clear by itself)";
+
 /**
  * A Retry was refused because an earlier create is still unresolved. The
  * intent row is stamped first, so each stuck intent alerts at most once no
  * matter how many times the customer retries.
+ *
+ * One exception: staff who were told the block clears by itself are told once
+ * more if it later turns out that it will not (the provider now shows the
+ * earlier attempt may have created something).
  */
 export async function alertBlockedProviderCreate(args: {
   businessId: string;
@@ -56,10 +62,14 @@ export async function alertBlockedProviderCreate(args: {
   clearsAt: number | null;
 }): Promise<void> {
   await withinDeadline("blocked", async () => {
-    const { data: stamped, error } = await supabaseAdmin
+    const stampText = `Retry refused while this attempt was unresolved; staff alerted ${new Date().toISOString()}`;
+    const { data: firstStamp, error } = await supabaseAdmin
       .from("telnyx_registration_events")
       .update({
-        rejection_reason: `Retry refused while this attempt was unresolved; staff alerted ${new Date().toISOString()}`,
+        rejection_reason:
+          args.clearsAt === null
+            ? stampText
+            : `${stampText} ${SELF_CLEARING_STAMP}`,
       })
       .eq("id", args.intentId)
       .eq("business_id", args.businessId)
@@ -68,6 +78,21 @@ export async function alertBlockedProviderCreate(args: {
       .select("id")
       .maybeSingle<{ id: string }>();
     if (error) throw new Error("alert stamp failed");
+
+    let stamped = firstStamp;
+    if (!stamped && args.clearsAt === null) {
+      const { data: correction, error: correctionError } = await supabaseAdmin
+        .from("telnyx_registration_events")
+        .update({ rejection_reason: stampText })
+        .eq("id", args.intentId)
+        .eq("business_id", args.businessId)
+        .eq("status", "started")
+        .like("rejection_reason", `%${SELF_CLEARING_STAMP}`)
+        .select("id")
+        .maybeSingle<{ id: string }>();
+      if (correctionError) throw new Error("alert stamp failed");
+      stamped = correction;
+    }
     if (!stamped) return;
 
     await sendRegistrationStuckAlertEmail({

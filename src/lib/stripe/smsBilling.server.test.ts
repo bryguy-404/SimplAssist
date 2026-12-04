@@ -362,7 +362,7 @@ describe("replacing an abandoned SMS Checkout", () => {
         }
         const created = fixtureOperation({ id: newId, kind: "checkout", state: "prepared", target_plan: request.target_plan, target_price_id: request.target_price_id,
           expected_subscription_id: null, expected_customer_id: null, stripe_item_id: null, source_plan: null, source_fingerprint: request.source_fingerprint,
-          proration_at: null, quote: request.quote, expires_at: expiresAt });
+          proration_at: null, quote: request.quote, expires_at: expiresAt, created_at: new Date().toISOString() });
         ledger.push(created);
         return { data: created, error: null };
       }
@@ -438,5 +438,91 @@ describe("replacing an abandoned SMS Checkout", () => {
     expect(await createSmsCheckout(args)).toBe("https://checkout.stripe.com/new");
     expect(ledger).toHaveLength(1);
     expect(mocks.expireCheckout).not.toHaveBeenCalled(); expect(mocks.createCheckout).toHaveBeenCalledTimes(1);
+  });
+
+  // The price lookup failed on the first try, so the operation was opened but
+  // never confirmed. Past its window the same request used to be handed that
+  // dead row forever ("sms_billing_recovery_required" on every attempt).
+  describe("a Checkout that was opened but never confirmed", () => {
+    const HOUR_MS = 3600_000;
+    async function leaveUnconfirmedOperation() {
+      mocks.price.mockRejectedValueOnce(new Error("stripe unavailable"));
+      await expect(createSmsCheckout(args)).rejects.toThrow("stripe unavailable");
+      expect(ledger).toHaveLength(1);
+      // Give the stranded row its own id so the replacement is distinguishable.
+      Object.assign(ledger[0], { id: oldId, expires_at: new Date(now * 1000 + 23 * HOUR_MS).toISOString() });
+      expect(find(oldId)).toMatchObject({ state: "prepared", checkout_session_id: null });
+    }
+
+    it("retries the same row while its window is still open", async () => {
+      await leaveUnconfirmedOperation();
+      vi.setSystemTime(now * 1000 + 22 * HOUR_MS);
+      expect(await createSmsCheckout(args)).toBe("https://checkout.stripe.com/new");
+      expect(ledger).toHaveLength(1);
+      expect(find(oldId)).toMatchObject({ state: "pending", checkout_session_id: "cs_new" });
+    });
+
+    it("closes the dead row and opens a fresh Checkout once the window has passed", async () => {
+      await leaveUnconfirmedOperation();
+      vi.setSystemTime(now * 1000 + 23 * HOUR_MS);
+      expect(await createSmsCheckout(args)).toBe("https://checkout.stripe.com/new");
+      expect(find(oldId)).toMatchObject({ state: "expired", checkout_session_id: null });
+      expect(find(newId)).toMatchObject({ state: "pending", target_plan: "full", checkout_session_id: "cs_new" });
+      expect(mocks.createCheckout).toHaveBeenCalledTimes(1);
+      expect(mocks.createCheckout.mock.calls[0][1]).toEqual({ idempotencyKey: `sms-checkout:${newId}` });
+      // Nothing was ever sent to Stripe for the dead row, so nothing is expired there.
+      expect(mocks.expireCheckout).not.toHaveBeenCalled();
+      expect(mocks.retrieveCheckout).not.toHaveBeenCalled();
+    });
+
+    it("reports the dead row as expired when the owner tries to confirm it, instead of opening a Checkout under it", async () => {
+      await leaveUnconfirmedOperation();
+      vi.setSystemTime(now * 1000 + 23 * HOUR_MS);
+      const result = await confirmSmsPlanChange(business, ownerId, oldId);
+      expect(result).toMatchObject({ state: "expired" });
+      expect(result).not.toHaveProperty("paymentUrl");
+      expect(find(oldId)).toMatchObject({ state: "expired", checkout_session_id: null });
+      // No replacement row and nothing sent to Stripe: the owner starts over.
+      expect(ledger).toHaveLength(1);
+      expect(mocks.createCheckout).not.toHaveBeenCalled();
+    });
+
+    it("closes it when its creation time is unreadable, because an unreadable time never extends the window", async () => {
+      await leaveUnconfirmedOperation();
+      Object.assign(find(oldId), { created_at: "not-a-date" });
+      expect(await createSmsCheckout(args)).toBe("https://checkout.stripe.com/new");
+      expect(find(oldId).state).toBe("expired");
+      expect(find(newId).state).toBe("pending");
+    });
+
+    it.each(["confirming", "pending"] as const)("never closes a row that reached the %s step, where Stripe may hold a Session", async (state) => {
+      await leaveUnconfirmedOperation();
+      Object.assign(find(oldId), { state, confirmed_at: new Date(now * 1000).toISOString() });
+      vi.setSystemTime(now * 1000 + 23 * HOUR_MS);
+      await expect(createSmsCheckout(args)).rejects.toThrow("sms_billing_recovery_required");
+      expect(find(oldId).state).toBe(state);
+      expect(ledger).toHaveLength(1);
+      expect(mocks.createCheckout).not.toHaveBeenCalled();
+    });
+
+    it("does not open a second row when another request confirmed the dead one first", async () => {
+      await leaveUnconfirmedOperation();
+      vi.setSystemTime(now * 1000 + 23 * HOUR_MS);
+      // The close is a compare-and-set on `prepared`; make it lose the race.
+      const from = mocks.from.getMockImplementation()!;
+      mocks.from.mockImplementation((table: string) => {
+        const chain = from(table);
+        const update = chain.update;
+        chain.update = vi.fn((values: Record<string, unknown>) => {
+          if (values.state === "expired") Object.assign(find(oldId), { state: "confirming", confirmed_at: new Date().toISOString() });
+          return update(values);
+        });
+        return chain;
+      });
+      await expect(createSmsCheckout(args)).rejects.toThrow("sms_billing_recovery_required");
+      expect(find(oldId).state).toBe("confirming");
+      expect(ledger).toHaveLength(1);
+      expect(mocks.createCheckout).not.toHaveBeenCalled();
+    });
   });
 });

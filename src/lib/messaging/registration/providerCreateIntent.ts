@@ -52,6 +52,7 @@ export async function beginProviderCreateIntent({
   spec,
   rawPayload,
   abandonUnresolvedAfterMs,
+  abandonUnresolvedIntentId,
 }: {
   businessId: string;
   spec: ProviderCreateIntentSpec;
@@ -64,6 +65,12 @@ export async function beginProviderCreateIntent({
    * fresh create is authorized. Without it, any unresolved intent blocks.
    */
   abandonUnresolvedAfterMs?: number;
+  /**
+   * When the caller's proof was about one specific intent, name it. Only that
+   * intent can then be retired; any other unresolved intent blocks, however
+   * old it is.
+   */
+  abandonUnresolvedIntentId?: string;
 }): Promise<string> {
   const { data: existing, error: existingError } = await supabaseAdmin
     .from("telnyx_registration_events")
@@ -82,8 +89,13 @@ export async function beginProviderCreateIntent({
   }
   if (existing) {
     const startedAt = Date.parse(existing.created_at ?? "");
+    const proofCoversThisIntent =
+      abandonUnresolvedIntentId === undefined ||
+      abandonUnresolvedIntentId === existing.id;
     const clearsAt =
-      abandonUnresolvedAfterMs !== undefined && Number.isFinite(startedAt)
+      abandonUnresolvedAfterMs !== undefined &&
+      proofCoversThisIntent &&
+      Number.isFinite(startedAt)
         ? startedAt + abandonUnresolvedAfterMs
         : null;
     if (clearsAt === null || Date.now() < clearsAt) {
@@ -152,6 +164,48 @@ export async function beginProviderCreateIntent({
   }
 
   return inserted.id;
+}
+
+export interface UnresolvedProviderCreateIntent {
+  id: string;
+  createdAt: string | null;
+  rawPayload: unknown;
+}
+
+/**
+ * The oldest unresolved intent for this business and step, or null. Read-only:
+ * a caller uses it to decide which provider lookup can prove that the earlier
+ * attempt created nothing, before asking beginProviderCreateIntent to retire
+ * it with `abandonUnresolvedAfterMs`.
+ */
+export async function readUnresolvedProviderCreateIntent({
+  businessId,
+  spec,
+}: {
+  businessId: string;
+  spec: ProviderCreateIntentSpec;
+}): Promise<UnresolvedProviderCreateIntent | null> {
+  const { data, error } = await supabaseAdmin
+    .from("telnyx_registration_events")
+    .select("id, created_at, raw_payload")
+    .eq("business_id", businessId)
+    .eq("event_type", spec.eventType)
+    .eq("status", "started")
+    .order("created_at", { ascending: true })
+    .limit(1)
+    .maybeSingle<ProviderCreateIntentRow>();
+
+  if (error) {
+    throw new Error(
+      `[registration:providerCreateIntent] Could not read unresolved ${spec.resourceType} create intent for business ${businessId}: ${error.message}`
+    );
+  }
+  if (!data) return null;
+  return {
+    id: data.id,
+    createdAt: data.created_at ?? null,
+    rawPayload: data.raw_payload,
+  };
 }
 
 /**

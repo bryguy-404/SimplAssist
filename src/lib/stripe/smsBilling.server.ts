@@ -106,10 +106,28 @@ function assertChangeable(sub: Stripe.Subscription) {
     throw new SmsBillingError("sms_billing_existing_subscription");
   if (sub.items.data[0].current_period_end <= Math.floor(Date.now() / 1000)) throw new SmsBillingError("sms_billing_source_changed");
 }
+const RETRY_WINDOW_MS = 23 * 3600_000;
+function retryWindowPassed(op: SmsBillingOperation): boolean {
+  // An unreadable timestamp counts as passed: it must never extend the window.
+  const createdAt = Date.parse(op.created_at);
+  return !Number.isFinite(createdAt) || Date.now() - createdAt >= RETRY_WINDOW_MS;
+}
 function assertRetryWindow(op: SmsBillingOperation) {
   // Stripe may prune idempotency keys after 24 hours. Never blindly recreate
   // ambiguous payable work after that retention window.
-  if (Date.now() - Date.parse(op.created_at) >= 23 * 3600_000) throw new SmsBillingError("sms_billing_recovery_required");
+  if (retryWindowPassed(op)) throw new SmsBillingError("sms_billing_recovery_required");
+}
+/**
+ * A Checkout that was opened but never confirmed (for example because the
+ * price lookup failed on the first try) has sent nothing payable to Stripe:
+ * `prepared` is left only by the confirm step, which runs before the first
+ * Stripe write. Once its window has passed it can never be confirmed, and the
+ * same request would be handed this dead row forever. It is safe to close.
+ */
+function isDeadUnconfirmedCheckout(op: SmsBillingOperation): boolean {
+  if (op.kind !== "checkout" || op.state !== "prepared" || op.checkout_session_id) return false;
+  const expiresAt = Date.parse(op.expires_at);
+  return retryWindowPassed(op) || !Number.isFinite(expiresAt) || expiresAt <= Date.now();
 }
 
 export async function createSmsCheckout(args: { agreementId?: string; businessId: string; plan: SmsPlan; priceId: string; setupFeePriceId: string | null; successUrl: string; cancelUrl: string; mode: string;
@@ -148,6 +166,14 @@ export async function createSmsCheckout(args: { agreementId?: string; businessId
     // at Stripe first, then start the new one. One attempt per request: a
     // second conflict is reported, never looped.
     const resolution = await supersedeAbandonedSmsCheckout(args.businessId, error);
+    if (resolution) return resolution;
+    op = await rpcOperation("acquire_sms_billing_operation", request);
+  }
+  if (isDeadUnconfirmedCheckout(op)) {
+    // Close the dead row (only while it is still unconfirmed) and open a fresh
+    // one. One attempt per request: a row that is dead again is reported by
+    // the retry-window check below, never looped.
+    const resolution = await expireSupersededSetupCheckout(op);
     if (resolution) return resolution;
     op = await rpcOperation("acquire_sms_billing_operation", request);
   }
@@ -317,6 +343,13 @@ export async function confirmSmsPlanChange(businessId: string, ownerId: string, 
   let op = await operation(operationId, businessId);
   if (op.owner_id !== ownerId) throw new SmsBillingError("sms_billing_forbidden", 403);
   if (op.source_plan === "chat_only") throw new SmsBillingError("texting_upgrade_required");
+  if (isDeadUnconfirmedCheckout(op)) {
+    // This Checkout can never be confirmed. Close it and report it expired
+    // before recording an agreement against it, so the owner starts a fresh
+    // Checkout rather than being handed a new one under this old operation.
+    await expireSupersededSetupCheckout(op);
+    return (await readSmsBillingChange(businessId, ownerId, op.id))!;
+  }
   let agreementId: string | undefined;
   if (op.state === "prepared" && op.kind !== "downgrade") {
     agreementId = await requireServiceAgreement(businessId, ownerId, serviceAgreement, "plan_change");

@@ -2,6 +2,7 @@ import "server-only";
 import { isReviewSmsEnabled } from "@/lib/billing/reviewSmsRollout.server";
 
 import { supabaseAdmin } from "@/lib/supabase/admin";
+import { canStartChatOnlyReacquisition } from "@/lib/stripe/chatOnlyCheckoutAttempt.server";
 import {
   getSmsReadinessForBusiness,
   getSmsReadinessForBusinessReadOnly,
@@ -674,13 +675,26 @@ async function getOnboardingContextForBusiness(
         : "after_knowledge";
   const chatOnlySubscriptionStatus =
     subscription?.plan === "chat_only" ? subscription.status : null;
+  // An ended Chat Only subscription may be offered the pay button again only
+  // when the database says a new Checkout can be attempted for this account.
+  // The probe is read-only and answers false on any doubt, including a
+  // database without the re-subscribe migration, which keeps the paused
+  // contact-support panel exactly as before.
+  const chatOnlyReacquisitionAvailable =
+    effectivePlan === "chat_only" &&
+    directBillingFlow &&
+    chatOnlySubscriptionStatus === "canceled" &&
+    directAcquisitionAvailable
+      ? await canStartChatOnlyReacquisition(business.id)
+      : false;
   const chatOnlyCheckoutAvailable =
     effectivePlan === "chat_only" &&
     directBillingFlow &&
     (chatOnlySubscriptionStatus === "active" ||
       chatOnlySubscriptionStatus === "trialing" ||
       (subscription === null &&
-        directAcquisitionAvailable));
+        directAcquisitionAvailable) ||
+      chatOnlyReacquisitionAvailable);
   const chatOnlyCheckoutPaused =
     effectivePlan === "chat_only" &&
     !chatOnlyCheckoutAvailable &&

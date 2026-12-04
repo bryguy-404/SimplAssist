@@ -2,6 +2,8 @@ import { telnyx } from "./client";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import {
   beginProviderCreateIntent,
+  readUnresolvedProviderCreateIntent,
+  releaseProviderCreateIntentIfRejected,
   resolveProviderCreateIntent,
 } from "@/lib/messaging/registration/providerCreateIntent";
 
@@ -24,6 +26,19 @@ export const NUMBER_ORDER_CREATE_INTENT_SPEC = {
   eventType: "phone_number_order_create_intent",
   resourceType: "phone_number",
 } as const;
+
+// How long an order attempt with an unknown outcome keeps blocking a new
+// order. Telnyx lists can lag right after a request, so nothing they show is
+// trusted as proof of absence before this.
+const UNRESOLVED_NUMBER_ORDER_WAIT_MS = 15 * 60_000;
+
+// Allowance for the database clock and Telnyx's clock disagreeing when
+// deciding whether a listed order could belong to the blocked attempt.
+const NUMBER_ORDER_CLOCK_SKEW_MS = 5 * 60_000;
+
+// The proof lookups are reads, so one retry is harmless; the timeout keeps a
+// slow Telnyx from holding a customer's request open.
+const NUMBER_ORDER_PROOF_REQUEST_OPTIONS = { maxRetries: 1, timeout: 10_000 };
 
 /**
  * Normalize the ID accepted by Telnyx's managed `/phone_numbers/{id}` APIs.
@@ -322,6 +337,15 @@ export async function purchaseNumber(
     );
   }
 
+  // An earlier attempt whose outcome was never learned (timeout, dropped
+  // connection, Telnyx 5xx) would otherwise block every later order forever.
+  // It is retired only when Telnyx itself shows that it bought nothing, and
+  // only once it is old enough for those lists to be trusted. These lookups
+  // run before the caller's last pre-payment check so nothing slow sits
+  // between that check and the paid POST.
+  const provenEmptyIntentId =
+    await findEarlierNumberOrderThatBoughtNothing(businessId);
+
   await options?.beforePaidSubmit();
 
   // Persist the ambiguity fence before the paid POST. If the request reaches
@@ -332,6 +356,12 @@ export async function purchaseNumber(
     businessId,
     spec: NUMBER_ORDER_CREATE_INTENT_SPEC,
     rawPayload: { phoneNumber },
+    ...(provenEmptyIntentId
+      ? {
+          abandonUnresolvedAfterMs: UNRESOLVED_NUMBER_ORDER_WAIT_MS,
+          abandonUnresolvedIntentId: provenEmptyIntentId,
+        }
+      : {}),
   });
 
   let order: Awaited<ReturnType<typeof telnyx.numberOrders.create>>;
@@ -356,6 +386,16 @@ export async function purchaseNumber(
       });
       throw new NumberUnavailableError(phoneNumber, cause);
     }
+    // Any other definite refusal (bad request, not permitted, not enough
+    // account balance, rate limit) means Telnyx answered and placed no order,
+    // so Retry must not stay blocked. Timeouts, 5xx and dropped connections
+    // are not released here: the order may exist.
+    await releaseProviderCreateIntentIfRejected({
+      businessId,
+      spec: NUMBER_ORDER_CREATE_INTENT_SPEC,
+      intentId: providerCreateIntentId,
+      providerError: cause,
+    });
     throw cause;
   }
 
@@ -408,6 +448,97 @@ export async function purchaseNumber(
     providerCreateIntentId,
     status: order.data?.status,
   };
+}
+
+/**
+ * Returns the id of the oldest unresolved order attempt for this business
+ * only when Telnyx shows that it bought nothing:
+ *
+ * 1. the number that attempt asked for is not owned by this business, and
+ * 2. no number order that could be that attempt (placed at or after it, not
+ *    failed) is listed for this business. Two complete listings must agree:
+ *    one that asks Telnyx for this business's orders, and one of every order
+ *    on the account, so the answer does not rest on how Telnyx applies the
+ *    filter.
+ *
+ * Returns null when there is no unresolved attempt, and whenever the proof is
+ * incomplete. A failed lookup throws, so an outage never counts as proof.
+ * The caller still waits UNRESOLVED_NUMBER_ORDER_WAIT_MS before acting on it.
+ */
+async function findEarlierNumberOrderThatBoughtNothing(
+  businessId: string
+): Promise<string | null> {
+  const unresolved = await readUnresolvedProviderCreateIntent({
+    businessId,
+    spec: NUMBER_ORDER_CREATE_INTENT_SPEC,
+  });
+  if (!unresolved) return null;
+
+  const startedAt = Date.parse(unresolved.createdAt ?? "");
+  if (!Number.isFinite(startedAt)) return null;
+
+  const attemptedPhoneNumber = readIntentPhoneNumber(unresolved.rawPayload);
+  if (!attemptedPhoneNumber) return null;
+
+  const ownedId = await findOwnedNumberId(
+    attemptedPhoneNumber,
+    businessId,
+    NUMBER_ORDER_PROOF_REQUEST_OPTIONS
+  );
+  if (ownedId) return null;
+
+  const couldBeThatAttemptSince = startedAt - NUMBER_ORDER_CLOCK_SKEW_MS;
+  const couldBeThatAttempt = (order: {
+    status?: string;
+    created_at?: string;
+  }): boolean => {
+    if (order.status === "failure") return false;
+    const placedAt = Date.parse(order.created_at ?? "");
+    return !(Number.isFinite(placedAt) && placedAt < couldBeThatAttemptSince);
+  };
+
+  // Finish each whole listing before trusting it: a later page can hold the
+  // order, and a mid-listing failure throws out of the loop.
+  let provenAbsent = true;
+
+  // Listing 1: Telnyx is asked for this business's orders. A row that carries
+  // no reference came back for this business's filter, so it counts.
+  const ownOrders = await telnyx.numberOrders.list(
+    { filter: { customer_reference: businessId } },
+    NUMBER_ORDER_PROOF_REQUEST_OPTIONS
+  );
+  for await (const order of ownOrders) {
+    if (
+      typeof order.customer_reference === "string" &&
+      order.customer_reference !== businessId
+    ) {
+      continue;
+    }
+    if (couldBeThatAttempt(order)) provenAbsent = false;
+  }
+
+  // Listing 2: every order on the account, matched here by the reference
+  // this code stamps on each order it places.
+  const allOrders = await telnyx.numberOrders.list(
+    { "page[size]": 250 },
+    NUMBER_ORDER_PROOF_REQUEST_OPTIONS
+  );
+  for await (const order of allOrders) {
+    if (order.customer_reference !== businessId) continue;
+    if (couldBeThatAttempt(order)) provenAbsent = false;
+  }
+
+  return provenAbsent ? unresolved.id : null;
+}
+
+function readIntentPhoneNumber(rawPayload: unknown): string | null {
+  if (!rawPayload || typeof rawPayload !== "object" || Array.isArray(rawPayload)) {
+    return null;
+  }
+  const value = (rawPayload as { phoneNumber?: unknown }).phoneNumber;
+  return typeof value === "string" && /^\+[1-9][0-9]{6,14}$/.test(value)
+    ? value
+    : null;
 }
 
 function isDefiniteNumberUnavailableRejection(

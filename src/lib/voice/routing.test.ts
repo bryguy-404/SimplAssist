@@ -127,6 +127,42 @@ describe("existing-number voice routing", () => {
       } finally { fetch.mockRestore(); }
     },
   );
+  describe("noticing that every worker line is in use", () => {
+    const readyBody = { ready: true, model: "gpt-live-1.1", profile: "pcm16", commercialProtocol: 2, actionProtocol: 1, naturalOpeningProtocol: 1 };
+    const probe = async (body: Record<string, unknown>, onLinesFull?: (activeCalls: number) => void, init?: ResponseInit) => {
+      const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(body), init));
+      try { return await checkVoiceWorkerReady("https://voice.example", "x".repeat(32), true, true, onLinesFull); }
+      finally { fetch.mockRestore(); }
+    };
+    it.each([4, 5])("reports %s live calls and still answers ready", async (activeCalls) => {
+      const onLinesFull = vi.fn();
+      expect(await probe({ ...readyBody, activeCalls }, onLinesFull)).toBe(true);
+      expect(onLinesFull).toHaveBeenCalledExactlyOnceWith(activeCalls);
+    });
+    it.each([0, 3, undefined, null, "4", 4.5, Number.NaN])("stays quiet for a live-call count of %s", async (activeCalls) => {
+      const onLinesFull = vi.fn();
+      expect(await probe({ ...readyBody, activeCalls }, onLinesFull)).toBe(true);
+      expect(onLinesFull).not.toHaveBeenCalled();
+    });
+    it("never lets a failing observer change the answer", async () => {
+      const onLinesFull = vi.fn(() => { throw new Error("alert failed"); });
+      expect(await probe({ ...readyBody, activeCalls: 4 }, onLinesFull)).toBe(true);
+      expect(onLinesFull).toHaveBeenCalledOnce();
+    });
+    it("does not turn an unready answer into a ready one", async () => {
+      const onLinesFull = vi.fn();
+      expect(await probe({ ...readyBody, ready: false, activeCalls: 4 }, onLinesFull)).toBe(false);
+      expect(onLinesFull).toHaveBeenCalledExactlyOnceWith(4);
+    });
+    it("reads nothing from a worker that answered with an error status", async () => {
+      const onLinesFull = vi.fn();
+      expect(await probe({ ...readyBody, activeCalls: 4 }, onLinesFull, { status: 503 })).toBe(false);
+      expect(onLinesFull).not.toHaveBeenCalled();
+    });
+    it("works unchanged without an observer", async () => {
+      expect(await probe({ ...readyBody, activeCalls: 4 })).toBe(true);
+    });
+  });
   it.each([undefined, 0, 1])("requires natural-opening capability only for stored v2 calls (capability %s)", async (capability) => {
     const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({
       ready: true, model: "gpt-live-1.1", profile: "pcm16", commercialProtocol: 2, actionProtocol: 1,

@@ -38,6 +38,7 @@ function queueResults(...results: unknown[]) {
       "neq",
       "gte",
       "is",
+      "like",
       "limit",
       "maybeSingle",
     ]) {
@@ -102,6 +103,111 @@ describe("alertBlockedProviderCreate", () => {
       clearsAt: NOW + 60_000,
     });
 
+    expect(mocks.sendRegistrationStuckAlertEmail).not.toHaveBeenCalled();
+  });
+
+  it("marks an alert that promised the block clears by itself", async () => {
+    queueResults({ data: { id: INTENT_ID }, error: null });
+
+    await alertBlockedProviderCreate({
+      businessId: BUSINESS_ID,
+      resourceType: "phone_number",
+      intentId: INTENT_ID,
+      clearsAt: NOW + 60_000,
+    });
+
+    const stamp = chains[0].update.mock.calls[0][0] as { rejection_reason: string };
+    expect(stamp.rejection_reason).toMatch(/\(expected to clear by itself\)$/);
+  });
+
+  it("does not mark an alert that already said the block is permanent", async () => {
+    queueResults({ data: { id: INTENT_ID }, error: null });
+
+    await alertBlockedProviderCreate({
+      businessId: BUSINESS_ID,
+      resourceType: "phone_number",
+      intentId: INTENT_ID,
+      clearsAt: null,
+    });
+
+    const stamp = chains[0].update.mock.calls[0][0] as { rejection_reason: string };
+    expect(stamp.rejection_reason).not.toContain("expected to clear by itself");
+    expect(mocks.from).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells staff once more when a block they were told would clear turns permanent", async () => {
+    queueResults(
+      // The intent was already alerted about, so the first stamp misses.
+      { data: null, error: null },
+      // It still carries the "clears by itself" mark, so the correction lands.
+      { data: { id: INTENT_ID }, error: null }
+    );
+
+    await alertBlockedProviderCreate({
+      businessId: BUSINESS_ID,
+      resourceType: "phone_number",
+      intentId: INTENT_ID,
+      clearsAt: null,
+    });
+
+    expect(chains[1].eq).toHaveBeenCalledWith("id", INTENT_ID);
+    expect(chains[1].eq).toHaveBeenCalledWith("business_id", BUSINESS_ID);
+    expect(chains[1].eq).toHaveBeenCalledWith("status", "started");
+    expect(chains[1].like).toHaveBeenCalledWith(
+      "rejection_reason",
+      "%(expected to clear by itself)"
+    );
+    const correction = chains[1].update.mock.calls[0][0] as { rejection_reason: string };
+    expect(correction.rejection_reason).not.toContain("expected to clear by itself");
+    expect(mocks.sendRegistrationStuckAlertEmail).toHaveBeenCalledTimes(1);
+    expect(mocks.sendRegistrationStuckAlertEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "blocked", clearsInMinutes: null })
+    );
+  });
+
+  it("sends the permanent-block correction only once", async () => {
+    // Already corrected: neither stamp lands on the second permanent refusal.
+    queueResults({ data: null, error: null }, { data: null, error: null });
+
+    await alertBlockedProviderCreate({
+      businessId: BUSINESS_ID,
+      resourceType: "phone_number",
+      intentId: INTENT_ID,
+      clearsAt: null,
+    });
+
+    expect(mocks.from).toHaveBeenCalledTimes(2);
+    expect(mocks.sendRegistrationStuckAlertEmail).not.toHaveBeenCalled();
+  });
+
+  it("never re-alerts while the block is still expected to clear", async () => {
+    queueResults({ data: null, error: null });
+
+    await alertBlockedProviderCreate({
+      businessId: BUSINESS_ID,
+      resourceType: "phone_number",
+      intentId: INTENT_ID,
+      clearsAt: NOW + 60_000,
+    });
+
+    expect(mocks.from).toHaveBeenCalledTimes(1);
+    expect(mocks.sendRegistrationStuckAlertEmail).not.toHaveBeenCalled();
+  });
+
+  it("stays quiet when the correction stamp cannot be written", async () => {
+    queueResults(
+      { data: null, error: null },
+      { data: null, error: { message: "write unavailable" } }
+    );
+
+    await expect(
+      alertBlockedProviderCreate({
+        businessId: BUSINESS_ID,
+        resourceType: "phone_number",
+        intentId: INTENT_ID,
+        clearsAt: null,
+      })
+    ).resolves.toBeUndefined();
     expect(mocks.sendRegistrationStuckAlertEmail).not.toHaveBeenCalled();
   });
 

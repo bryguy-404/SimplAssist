@@ -8,7 +8,9 @@ import {
   getCampaignAssignmentSafetyBlock,
   type CampaignStatusSnapshot,
 } from "@/lib/messaging/registration/campaignStatusTransition";
-import { mapBrandStatus, mapCampaignStatus, extractRejectionReason } from "@/lib/messaging/registration/statusMapper";
+import {
+  mapBrandStatus, mapCampaignStatus, extractRejectionReason, extractRetrievedCampaignRejectionReason,
+} from "@/lib/messaging/registration/statusMapper";
 import { hasCarrierRejection, REJECTION_SUPPORT_MESSAGE } from "@/lib/onboarding/rejectionGuidance";
 import { canContinueTextingUpgradeProvisioning, readPendingPaidTextingUpgrade } from "./textingUpgradeActivation.server";
 
@@ -91,8 +93,10 @@ export async function refreshTextingUpgradeCarrierStatus(businessId: string): Pr
   }
   const mapped = mapCampaignStatus(campaign);
   if (!mapped.dbStatus) return { refreshed };
+  // A retrieved campaign carries its own `description` (the customer's
+  // use-case text). The generic reader would save that as the carrier's reason.
   const rejectionReason = mapped.dbStatus === "rejected"
-    ? extractRejectionReason(campaign as unknown as Record<string, unknown>) : null;
+    ? extractRetrievedCampaignRejectionReason(campaign) : null;
   await appendRegistrationEventOrThrow({
     businessId, eventType: "campaign_status_refreshed", resourceType: "campaign",
     resourceId: snapshot.telnyx_campaign_id, status: "reconcile_started",

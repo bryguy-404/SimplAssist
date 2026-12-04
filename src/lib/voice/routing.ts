@@ -29,11 +29,22 @@ export interface PilotRoutingDependencies {
   profile: AudioProfileName;
 }
 
+/**
+ * How many calls the voice worker carries at once. Must match the limit in
+ * scripts/voice-worker.ts, which refuses the next call's audio stream.
+ */
+export const VOICE_WORKER_MAX_LIVE_CALLS = 4;
+
 export async function checkVoiceWorkerReady(
   workerUrl: string,
   token: string,
   commercial = false,
   naturalOpening = false,
+  /**
+   * Told when the worker reports every line in use. Observation only: it
+   * never changes the answer, and anything it throws is ignored.
+   */
+  onLinesFull?: (activeCalls: number) => void,
 ): Promise<boolean> {
   if (!workerUrl || token.length < 32) return false;
   try {
@@ -46,6 +57,17 @@ export async function checkVoiceWorkerReady(
     });
     if (!response.ok) return false;
     const body = await response.json();
+    if (
+      onLinesFull &&
+      Number.isInteger(body.activeCalls) &&
+      body.activeCalls >= VOICE_WORKER_MAX_LIVE_CALLS
+    ) {
+      try {
+        onLinesFull(body.activeCalls);
+      } catch {
+        // Routing must not depend on an alert.
+      }
+    }
     return (
       body.ready === true &&
       (process.env.BOOKING_CONFIRMATION_V2_ENABLED !== "true" || body.bookingProtocol === 1) &&

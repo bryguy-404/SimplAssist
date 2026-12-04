@@ -21,9 +21,14 @@ import {
   ChatOnlyCheckoutAttemptRecoveryRequiredError,
   ChatOnlyCheckoutAttemptUnavailableError,
   ChatOnlyCheckoutInProgressError,
+  ChatOnlyCheckoutPendingExpiryError,
   ChatOnlyCheckoutRecoveredCompletionError,
   ChatOnlyCheckoutSessionExpiredError,
+  ChatOnlyReacquisitionUnavailableError,
   ChatOnlyStripePriceConfigurationError,
+  ChatOnlySubscriptionStillActiveError,
+  canStartChatOnlyReacquisition,
+  createChatOnlyReacquisitionCheckoutSession,
   createCheckoutSession,
 } from "@/lib/stripe/checkout";
 import {
@@ -56,6 +61,8 @@ import type {
 
 const VALID_MODES = ["onboarding", "billing"] as const;
 const NO_EIN_HELD_MESSAGE = "Add your EIN before choosing a paid SMS plan.";
+const CHAT_ONLY_REACQUISITION_SUPPORT_MESSAGE =
+  "Chat Only subscription recovery needs support before a new Checkout can begin.";
 
 type CheckoutBusinessRow = {
   id: string;
@@ -286,15 +293,27 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (
+    // An ended Chat Only subscription (or a first payment that never went
+    // through) may start a new Checkout only through the re-subscribe path,
+    // which re-reads the earlier subscription from Stripe first. When the
+    // database cannot support that for this account (including a database
+    // that does not have the re-subscribe migration yet), the answer is the
+    // same contact-support response as before, at the same point. Every gate
+    // below still applies to an account that may continue.
+    const chatOnlyReacquisition =
       selectedPlan === "chat_only" &&
       subscription?.plan === "chat_only" &&
-      subscription.status === "canceled"
+      subscription.status === "canceled";
+    if (
+      chatOnlyReacquisition &&
+      !(
+        directSelectionFlowEnabled &&
+        (await canStartChatOnlyReacquisition(business.id))
+      )
     ) {
       return NextResponse.json(
         {
-          error:
-            "Chat Only subscription recovery needs support before a new Checkout can begin.",
+          error: CHAT_ONLY_REACQUISITION_SUPPORT_MESSAGE,
           code: "chat_only_reacquisition_not_supported",
         },
         { status: 409 },
@@ -510,6 +529,16 @@ export async function POST(request: NextRequest) {
       workspace.access.user.user_metadata,
       subscription,
     );
+    if (chatOnlyReacquisition) {
+      const reacquisitionUrl = await createChatOnlyReacquisitionCheckoutSession({
+        businessId: business.id,
+        planPriceId: priceId,
+        successUrl: `${origin}${successPath}`,
+        cancelUrl: `${origin}${cancelPath}`,
+        agreementId,
+      });
+      return NextResponse.json({ url: reacquisitionUrl });
+    }
     const checkoutUrl = await createCheckoutSession(
       business.id,
       selectedPlan,
@@ -581,6 +610,35 @@ export async function POST(request: NextRequest) {
         {
           error: "Your previous Checkout expired. Try again to continue.",
           code: "chat_only_checkout_expired",
+        },
+        { status: 409 },
+      );
+    }
+    if (error instanceof ChatOnlyReacquisitionUnavailableError) {
+      return NextResponse.json(
+        {
+          error: CHAT_ONLY_REACQUISITION_SUPPORT_MESSAGE,
+          code: "chat_only_reacquisition_not_supported",
+        },
+        { status: 409 },
+      );
+    }
+    if (error instanceof ChatOnlyCheckoutPendingExpiryError) {
+      return NextResponse.json(
+        {
+          error:
+            "Your earlier payment attempt is still closing with our payment provider. Try again in about a day, or contact support.",
+          code: "chat_only_checkout_pending_expiry",
+        },
+        { status: 409 },
+      );
+    }
+    if (error instanceof ChatOnlySubscriptionStillActiveError) {
+      return NextResponse.json(
+        {
+          error:
+            "Your Chat Only subscription is still active. Refresh this page in a moment.",
+          code: "subscription_payment_sync_required",
         },
         { status: 409 },
       );

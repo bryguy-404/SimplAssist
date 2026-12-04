@@ -164,7 +164,7 @@ export async function POST(request: NextRequest) {
       // Persist termination before the AI callback can return early or drain a fallback.
       if (eventType === "call.hangup") await finishCallScreening(payload, eventData?.occurred_at);
       // Stored callback ownership survives admission switches being disabled.
-      if (await handlePilotEvent(pilotRoutingDependencies(), eventType ?? "", payload, true, {
+      if (await handlePilotEvent(pilotRoutingDependencies({ alertWhenLinesFull: true }), eventType ?? "", payload, true, {
         eventId, occurredAt: eventData?.occurred_at,
       })) {
         if (eventType === "call.recording.saved")
@@ -319,7 +319,7 @@ async function handleCallInitiated(payload: Record<string, unknown>) {
   let pilotSessionId: string | undefined;
   if (process.env.VOICE_PILOT_ROLLOUT === "true") {
     try {
-      const session = await admitPilot(pilotRoutingDependencies(), {
+      const session = await admitPilot(pilotRoutingDependencies({ alertWhenLinesFull: true }), {
         businessId, called: to, caller: from, callControlId,
         callSessionId: typeof payload.call_session_id === "string" ? payload.call_session_id : callControlId,
       });
@@ -612,7 +612,7 @@ async function selectCommercialUnansweredRoute(state: VoiceState): Promise<boole
   try {
     if (!(await hasCustomerVoiceRoutingConfiguration(state.businessId))) return false;
     const rolloutOpen = await isCustomerVoiceRolloutEnabledForBusiness(state.businessId);
-    const deps = pilotRoutingDependencies();
+    const deps = pilotRoutingDependencies({ alertWhenLinesFull: true });
     const session = await admitCommercialVoice(deps, {
       businessId: state.businessId,
       caller: state.from,

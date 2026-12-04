@@ -178,7 +178,7 @@ SELECT ok(
   ) LIKE ALL (ARRAY[
     '%p_plan NOT IN (''sms_only'', ''sms_and_chat'', ''full'', ''chat_only'')%',
     '%snapshot.snapshot_effective_plan = p_plan%',
-    '%LIMIT 75%'
+    '%LIMIT 2000%'
   ])
   AND (
     SELECT bool_and(

@@ -50,14 +50,30 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const claimed = await claimStripeEvent(event);
-  if (!claimed) {
+  const claim = await claimStripeEvent(event);
+  if (claim.outcome === "completed") {
     return NextResponse.json({ received: true, duplicate: true });
   }
+  if (claim.outcome !== "claimed") {
+    // Another attempt holds this event and has not finished. Acknowledging
+    // now would end Stripe's retries, so if that attempt then died the event
+    // would be lost. A non-2xx keeps the retry scheduled; by then the event
+    // is either processed (acknowledged) or stale (taken over).
+    console.warn(
+      `[stripe:webhook] Event ${event.id} is still being processed; asking Stripe to retry`,
+    );
+    return NextResponse.json(
+      { error: "Event is still being processed" },
+      { status: 503 },
+    );
+  }
+  const claimToken = claim.claimToken;
 
   try {
-    const launch = await processStripeEvent(event);
-    await markStripeEventProcessed(event.id);
+    const launch = await processStripeEvent(event, {
+      reclaimed: claim.reclaimed,
+    });
+    await markStripeEventProcessed(event.id, claimToken);
     return NextResponse.json({
       received: true,
       ...(launch?.status === "services_faqs_required" ||
@@ -67,7 +83,7 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     console.error("Webhook handler error:", error);
-    await markStripeEventFailed(event.id, errorMessage(error));
+    await markStripeEventFailed(event.id, claimToken, errorMessage(error));
     return NextResponse.json(
       { error: "Webhook handler failed" },
       { status: 500 },
@@ -98,6 +114,7 @@ function stripeEventProvenanceFailure(event: Stripe.Event): string | null {
 
 async function processStripeEvent(
   event: Stripe.Event,
+  { reclaimed }: { reclaimed: boolean },
 ): Promise<PaidCheckoutFinalizeResult | null> {
   switch (event.type) {
     case "checkout.session.completed": {
@@ -133,11 +150,24 @@ async function processStripeEvent(
     case "customer.subscription.pending_update_applied":
     case "customer.subscription.pending_update_expired":
     case "customer.subscription.updated": {
-      await syncStripeSubscription(event.data.object as Stripe.Subscription);
+      const delivered = event.data.object as Stripe.Subscription;
+      if (!reclaimed) {
+        await syncStripeSubscription(delivered);
+        return null;
+      }
+      // A retry or takeover can run minutes or days after the event was
+      // made, and newer events for the same subscription may already have
+      // been applied. Writing this event's copy would put old billing state
+      // back, so read the subscription as it is now. A failed read throws
+      // (500 → recorded → retried) rather than guessing.
+      const live = await stripe.subscriptions.retrieve(delivered.id);
+      await syncStripeSubscription(live);
       return null;
     }
 
     case "customer.subscription.deleted": {
+      // Deletion is final in Stripe, so this event's copy cannot be overtaken
+      // by a later state; it is applied as delivered even on a retry.
       await syncStripeSubscription(event.data.object as Stripe.Subscription);
       return null;
     }
@@ -212,86 +242,113 @@ async function processStripeEvent(
   }
 }
 
-async function claimStripeEvent(event: Stripe.Event): Promise<boolean> {
-  const { error } = await supabaseAdmin.from("stripe_webhook_events").insert({
-    id: event.id,
-    event_type: event.type,
+type StripeEventClaim =
+  | { outcome: "claimed"; claimToken: string; reclaimed: boolean }
+  | { outcome: "in_progress" | "completed"; claimToken: null };
+
+/**
+ * Atomically claim the event in the database (one statement, database clock).
+ *
+ * - `claimed`: a new event, a retry of an attempt that recorded a failure, or
+ *   a takeover of an attempt that has shown no result for 10 minutes (its
+ *   process was cut off). Every handler is idempotent, so a takeover that
+ *   overlaps a merely slow attempt is safe. `reclaimed` is true for the
+ *   retry and takeover cases, where the event's payload may be out of date.
+ * - `completed`: already processed; acknowledge.
+ * - `in_progress`: a live attempt holds it; do not acknowledge.
+ *
+ * Any other answer throws: an unknown claim state fails closed with a 500,
+ * so Stripe retries later rather than us processing without the claim.
+ */
+async function claimStripeEvent(event: Stripe.Event): Promise<StripeEventClaim> {
+  const { data, error } = await supabaseAdmin.rpc("claim_stripe_webhook_event", {
+    p_event_id: event.id,
+    p_event_type: event.type,
   });
 
-  if (!error) return true;
-  if (error.code === "23505") {
-    return reclaimFailedStripeEvent(event.id);
+  if (error) {
+    throw new Error(
+      `[stripe:webhook] Failed to claim event ${event.id}: ${error.message}`,
+    );
+  }
+
+  const row: unknown = Array.isArray(data) ? data[0] : data;
+  if (row && typeof row === "object") {
+    const { outcome, token, reclaimed } = row as {
+      outcome?: unknown;
+      token?: unknown;
+      reclaimed?: unknown;
+    };
+    if (
+      outcome === "claimed" &&
+      typeof token === "string" &&
+      token !== "" &&
+      typeof reclaimed === "boolean"
+    ) {
+      return { outcome, claimToken: token, reclaimed };
+    }
+    if (outcome === "in_progress" || outcome === "completed") {
+      return { outcome, claimToken: null };
+    }
   }
   throw new Error(
-    `[stripe:webhook] Failed to claim event ${event.id}: ${error.message}`,
+    `[stripe:webhook] Claim returned an invalid result for event ${event.id}`,
   );
 }
 
-/**
- * A duplicate delivery is claimable only when the prior attempt FINISHED and
- * FAILED (processed_at NULL + processing_error set). Clearing the error IS
- * taking the claim: the single-statement UPDATE serializes concurrent
- * retries on the row lock, so exactly one wins. In-flight rows
- * (processing_error NULL) and processed rows are never re-claimed, which
- * preserves the duplicate suppression this table exists for.
- */
-async function reclaimFailedStripeEvent(eventId: string): Promise<boolean> {
+async function markStripeEventProcessed(
+  eventId: string,
+  claimToken: string,
+): Promise<void> {
   const { data, error } = await supabaseAdmin
     .from("stripe_webhook_events")
-    .update({ processing_error: null })
+    .update({ processed_at: new Date().toISOString(), processing_error: null })
     .eq("id", eventId)
-    .is("processed_at", null)
-    .not("processing_error", "is", null)
+    // Only the attempt that holds the claim settles the row.
+    .eq("claim_token", claimToken)
     .select("id");
 
   if (error) {
-    // Unknown claim state fails closed: a 500 here means Stripe retries
-    // later, rather than us processing without holding the claim.
-    throw new Error(
-      `[stripe:webhook] Failed to evaluate re-claim for event ${eventId}: ${error.message}`,
-    );
-  }
-  return (data?.length ?? 0) > 0;
-}
-
-async function markStripeEventProcessed(eventId: string): Promise<void> {
-  const { error } = await supabaseAdmin
-    .from("stripe_webhook_events")
-    .update({ processed_at: new Date().toISOString(), processing_error: null })
-    .eq("id", eventId);
-
-  if (error) {
     // Throw so the catch records the failure and returns 500: a swallowed
-    // marker failure would ack 200 with the row still in-flight-shaped —
-    // Stripe stops retrying and the event becomes a phantom. Reprocessing
-    // after an already-successful run is safe: every handler is idempotent
-    // (guarded upsert RPCs; claimRegistrationAttempt short-circuits a
-    // completed launch before any Telnyx side effect).
+    // marker failure would ack 200 with the row still in-flight-shaped.
+    // Reprocessing after an already-successful run is safe: every handler is
+    // idempotent (guarded upsert RPCs; claimRegistrationAttempt short-circuits
+    // a completed launch before any Telnyx side effect).
     throw new Error(
       `[stripe:webhook] Failed to mark event ${eventId} processed: ${error.message}`,
+    );
+  }
+  if ((data?.length ?? 0) === 0) {
+    // This attempt ran past the takeover window and another attempt now owns
+    // the row. The work here did finish, and the owner will settle the row
+    // (or fail and be retried), so this delivery is acknowledged.
+    console.warn(
+      `[stripe:webhook] Event ${eventId}: this attempt finished its work, but a newer attempt now holds the claim and will settle the row`,
     );
   }
 }
 
 async function markStripeEventFailed(
   eventId: string,
+  claimToken: string,
   message: string,
 ): Promise<void> {
   const { error } = await supabaseAdmin
     .from("stripe_webhook_events")
     .update({ processing_error: message })
     .eq("id", eventId)
-    // Never stamp a failure onto a row a re-claimed retry has already
-    // completed — that would read as processed-and-failed simultaneously.
+    // Never stamp a failure onto a row another attempt has taken over: that
+    // would let a third delivery claim it while the owner is still working.
+    .eq("claim_token", claimToken)
+    // Never stamp a failure onto a completed row either.
     .is("processed_at", null);
 
   if (error) {
-    // Deliberately swallowed: with no ownership token, any fallback write
-    // or delete can race a concurrent re-claimer into double processing
-    // (verified interleaving). Consequence: this row is stranded in-flight
-    // (unclaimable) until the claimed_at staleness reaper follow-up ships.
+    // Deliberately swallowed: the caller is already answering 500. The row
+    // stays claimed by this attempt, so Stripe's next retries are told to
+    // come back until the takeover window passes, then one takes it over.
     console.error(
-      `[stripe:webhook] FAILED TO RECORD FAILURE for event ${eventId} — row stranded in-flight until the reaper follow-up:`,
+      `[stripe:webhook] Failed to record failure for event ${eventId}; it becomes retryable once its claim goes stale:`,
       error,
     );
   }

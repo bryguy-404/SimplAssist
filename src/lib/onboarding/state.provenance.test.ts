@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
+  rpc: vi.fn(),
   update: vi.fn(),
   getSmsReadinessForBusiness: vi.fn(),
   getSmsReadinessForBusinessReadOnly: vi.fn(),
@@ -14,7 +15,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/supabase/admin", () => ({
-  supabaseAdmin: { from: mocks.from },
+  supabaseAdmin: { from: mocks.from, rpc: mocks.rpc },
 }));
 vi.mock("@/lib/messaging/lookup", () => ({
   getSmsReadinessForBusiness: mocks.getSmsReadinessForBusiness,
@@ -62,6 +63,12 @@ function makeQuery(table: string, data: unknown, error: unknown) {
 describe("onboarding knowledge provenance resume loading", () => {
   beforeEach(() => {
     mocks.from.mockReset();
+    mocks.rpc.mockReset();
+    // The default is a database without the re-subscribe migration.
+    mocks.rpc.mockResolvedValue({
+      data: null,
+      error: { code: "PGRST202", message: "Could not find the function" },
+    });
     mocks.update.mockReset();
     mocks.getSmsReadinessForBusiness.mockReset();
     mocks.getSmsReadinessForBusinessReadOnly.mockReset();
@@ -1091,5 +1098,155 @@ describe("onboarding knowledge provenance resume loading", () => {
       canChooseDirectPlan: false,
     });
     expect(malformedState?.dashboardReady).toBe(false);
+  });
+
+  describe("ended Chat Only subscription and re-subscribe", () => {
+    function configureEndedChatOnly(
+      overrides: Record<string, unknown> = {},
+    ) {
+      configureCoreReadyBusiness({
+        onboarding_completed_at: "2026-08-01T00:00:00.000Z",
+        onboarding_selected_plan: "chat_only",
+        ...overrides,
+      });
+      mocks.rowsByTable.subscriptions = {
+        plan: "chat_only",
+        status: "canceled",
+        setup_fee_paid_at: null,
+        current_period_start: null,
+        current_period_end: null,
+      };
+      mocks.rowsByTable.business_plan_family_locks = {
+        family: "chat_only",
+        claimed_by: "stripe_sync",
+      };
+      mocks.directAcquisition.mockReturnValue(true);
+      mocks.validChatPrice.mockReturnValue(true);
+    }
+
+    it("keeps the paused contact-support panel when the database has no re-subscribe support", async () => {
+      configureEndedChatOnly();
+
+      const state = await getOnboardingStateForBusinessId("business-1");
+
+      expect(mocks.rpc).toHaveBeenCalledExactlyOnceWith(
+        "chat_only_reacquisition_decision",
+        { p_business_id: "business-1" },
+      );
+      expect(state).toMatchObject({
+        currentStep: "review_submit",
+        dashboardReady: false,
+        planSelection: {
+          effectivePlan: "chat_only",
+          source: "subscription",
+          canChooseDirectPlan: false,
+          chatOnlyCheckoutAvailable: false,
+          chatOnlyCheckoutPaused: true,
+        },
+      });
+    });
+
+    it.each([
+      ["a retirement is still required", { decision: "retirement_required", attempt_id: "20000000-0000-4000-a000-000000000002", stripe_subscription_id: "sub_ended1", stripe_customer_id: "cus_ended1" }],
+      ["a live attempt can resume", { decision: "resume_live", attempt_id: "20000000-0000-4000-a000-000000000002", stripe_subscription_id: null, stripe_customer_id: null }],
+      ["a new generation may start", { decision: "new_generation" }],
+    ])("offers the pay button again when %s", async (_label, data) => {
+      configureEndedChatOnly();
+      mocks.rpc.mockResolvedValue({ data, error: null });
+
+      const state = await getOnboardingStateForBusinessId("business-1");
+
+      expect(state).toMatchObject({
+        currentStep: "review_submit",
+        // Paying again is what restores the dashboard, never this preview.
+        dashboardReady: false,
+        planSelection: {
+          effectivePlan: "chat_only",
+          source: "subscription",
+          // The ended plan's family is fixed; only Chat Only can be bought.
+          canChooseDirectPlan: false,
+          chatOnlyCheckoutAvailable: true,
+          chatOnlyCheckoutPaused: false,
+        },
+      });
+      expect(mocks.getSmsReadinessForBusiness).not.toHaveBeenCalled();
+      expect(mocks.getSmsReadinessForBusinessReadOnly).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["the database keeps the account with support", { data: { decision: "unavailable", reason: "texting_upgrade" }, error: null }],
+      ["the decision cannot be read", { data: null, error: { code: "57014", message: "timeout" } }],
+      ["the decision is malformed", { data: { decision: "retirement_required" }, error: null }],
+    ])("stays paused when %s", async (_label, result) => {
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      configureEndedChatOnly();
+      mocks.rpc.mockResolvedValue(result);
+
+      const state = await getOnboardingStateForBusinessId("business-1");
+
+      expect(state?.planSelection).toMatchObject({
+        chatOnlyCheckoutAvailable: false,
+        chatOnlyCheckoutPaused: true,
+      });
+      vi.restoreAllMocks();
+    });
+
+    it.each([
+      ["the acquisition rollout is off", () => mocks.directAcquisition.mockReturnValue(false)],
+      ["the Chat Only price is not configured", () => mocks.validChatPrice.mockReturnValue(false)],
+    ])("does not even ask the database while %s", async (_label, disable) => {
+      configureEndedChatOnly();
+      disable();
+      mocks.rpc.mockResolvedValue({
+        data: { decision: "new_generation" },
+        error: null,
+      });
+
+      const state = await getOnboardingStateForBusinessId("business-1");
+
+      expect(mocks.rpc).not.toHaveBeenCalled();
+      expect(state?.planSelection).toMatchObject({
+        chatOnlyCheckoutAvailable: false,
+        chatOnlyCheckoutPaused: true,
+      });
+    });
+
+    it.each([
+      ["suspended", { operations_suspended_at: "2026-08-19T12:00:00.000Z" }],
+      ["comped", { billing_comped: true }],
+    ])("does not ask the database for a %s workspace", async (_label, overrides) => {
+      configureEndedChatOnly(overrides);
+      mocks.rpc.mockResolvedValue({
+        data: { decision: "new_generation" },
+        error: null,
+      });
+
+      const state = await getOnboardingStateForBusinessId("business-1");
+
+      expect(mocks.rpc).not.toHaveBeenCalled();
+      expect(state?.planSelection.chatOnlyCheckoutAvailable).toBe(false);
+    });
+
+    it.each(["active", "trialing", "past_due"] as const)(
+      "never probes re-subscribe for a %s subscription",
+      async (status) => {
+        configureEndedChatOnly();
+        (mocks.rowsByTable.subscriptions as Record<string, unknown>).status =
+          status;
+
+        await getOnboardingStateForBusinessId("business-1");
+
+        expect(mocks.rpc).not.toHaveBeenCalled();
+      },
+    );
+
+    it("never probes re-subscribe for a first purchase", async () => {
+      configureEndedChatOnly();
+      mocks.rowsByTable.subscriptions = null;
+
+      await getOnboardingStateForBusinessId("business-1");
+
+      expect(mocks.rpc).not.toHaveBeenCalled();
+    });
   });
 });

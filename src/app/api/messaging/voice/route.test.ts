@@ -76,6 +76,8 @@ vi.mock("@/lib/messaging/missed-call", () => ({
 vi.mock("@/lib/voice/voicemail.server", () => ({
   saveVoicemailRecording: mocks.saveVoicemailRecording,
 }));
+// Staff alert only; keeps the real email client out of this suite.
+vi.mock("@/lib/voice/capacityAlert.server", () => ({ notifyVoiceLinesFull: vi.fn() }));
 vi.mock("@/lib/email/ownerAlerts", () => ({
   sendVoicemailLeftEmail: mocks.sendVoicemailLeftEmail,
 }));

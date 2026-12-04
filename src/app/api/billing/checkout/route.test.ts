@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   getOnboardingStateForBusinessId: vi.fn(),
   getOnboardingCheckoutContextForBusinessIdReadOnly: vi.fn(),
   createCheckoutSession: vi.fn(),
+  createChatOnlyReacquisitionCheckoutSession: vi.fn(),
+  canStartChatOnlyReacquisition: vi.fn(),
   finalizePaidCheckout: vi.fn(),
   getExistingTelnyxBrandLinkState: vi.fn(),
   resolveAssignedPartnerName: vi.fn(),
@@ -34,6 +36,9 @@ const mocks = vi.hoisted(() => ({
     }
   },
   ChatOnlyCheckoutSessionExpiredError: class extends Error {},
+  ChatOnlyReacquisitionUnavailableError: class extends Error {},
+  ChatOnlyCheckoutPendingExpiryError: class extends Error {},
+  ChatOnlySubscriptionStillActiveError: class extends Error {},
   ChatOnlyCheckoutRecoveredCompletionError: class extends Error {
     synced: {
       businessId: string;
@@ -88,6 +93,15 @@ vi.mock("@/lib/onboarding/state", () => ({
 }));
 vi.mock("@/lib/stripe/checkout", () => ({
   createCheckoutSession: mocks.createCheckoutSession,
+  createChatOnlyReacquisitionCheckoutSession:
+    mocks.createChatOnlyReacquisitionCheckoutSession,
+  canStartChatOnlyReacquisition: mocks.canStartChatOnlyReacquisition,
+  ChatOnlyReacquisitionUnavailableError:
+    mocks.ChatOnlyReacquisitionUnavailableError,
+  ChatOnlyCheckoutPendingExpiryError:
+    mocks.ChatOnlyCheckoutPendingExpiryError,
+  ChatOnlySubscriptionStillActiveError:
+    mocks.ChatOnlySubscriptionStillActiveError,
   ChatOnlyStripePriceConfigurationError:
     mocks.ChatOnlyStripePriceConfigurationError,
   ChatOnlyCheckoutAttemptConflictError:
@@ -224,6 +238,11 @@ beforeEach(() => {
   mocks.createCheckoutSession.mockResolvedValue(
     "https://checkout.test/session",
   );
+  mocks.createChatOnlyReacquisitionCheckoutSession.mockResolvedValue(
+    "https://checkout.test/resubscribe",
+  );
+  // The default is a database without the re-subscribe migration.
+  mocks.canStartChatOnlyReacquisition.mockResolvedValue(false);
   mocks.finalizePaidCheckout.mockResolvedValue({ status: "completed" });
   mocks.getExistingTelnyxBrandLinkState.mockResolvedValue(null);
   mocks.isPlanAvailable.mockImplementation(
@@ -1738,5 +1757,230 @@ describe("carried gift code", () => {
     expect(response.status).toBe(200);
     expect(giftMocks.resolveCarriedPromotionCodeId).not.toHaveBeenCalled();
     expect(mocks.createCheckoutSession).toHaveBeenCalledWith(...ordinaryCall);
+  });
+});
+
+// Re-subscribe: a customer whose Chat Only subscription row says "ended" may
+// start a new Checkout, but only through the path that re-reads the earlier
+// subscription from Stripe, and only when the database supports it.
+describe("Chat Only re-subscribe", () => {
+  const AGREEMENT_ID = "12100000-0000-4000-8000-000000000001";
+  const ENDED_SUBSCRIPTION = {
+    plan: "chat_only",
+    status: "canceled",
+    setup_fee_paid_at: null,
+    stripe_customer_id: "cus_ended_chat",
+    stripe_subscription_id: "sub_ended_chat",
+  };
+
+  function configureEnded(business: Record<string, unknown> = {}) {
+    vi.stubEnv("CHAT_ONLY_DIRECT_SALES_ENABLED", "1");
+    mocks.hasValidChatOnlyStripePrice.mockReturnValue(true);
+    queueResults(
+      {
+        data: {
+          ...BUSINESS,
+          billing_exempt: false,
+          onboarding_selected_plan: "chat_only",
+          onboarding_completed_at: "2026-08-01T00:00:00.000Z",
+          ...business,
+        },
+        error: null,
+      },
+      { data: ENDED_SUBSCRIPTION, error: null },
+    );
+  }
+
+  it("keeps the contact-support answer when the database cannot support it", async () => {
+    configureEnded();
+    mocks.canStartChatOnlyReacquisition.mockResolvedValue(false);
+
+    const response = await POST(request("onboarding", "chat_only"));
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error:
+        "Chat Only subscription recovery needs support before a new Checkout can begin.",
+      code: "chat_only_reacquisition_not_supported",
+    });
+    expect(mocks.canStartChatOnlyReacquisition).toHaveBeenCalledWith(
+      BUSINESS.id,
+    );
+    expect(
+      mocks.createChatOnlyReacquisitionCheckoutSession,
+    ).not.toHaveBeenCalled();
+    expect(mocks.createCheckoutSession).not.toHaveBeenCalled();
+    expect(mocks.stripePriceIdForPlan).not.toHaveBeenCalled();
+  });
+
+  it("starts a new Checkout through the re-subscribe path only", async () => {
+    configureEnded();
+    mocks.canStartChatOnlyReacquisition.mockResolvedValue(true);
+
+    const response = await POST(request("onboarding", "chat_only"));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      url: "https://checkout.test/resubscribe",
+    });
+    expect(
+      mocks.createChatOnlyReacquisitionCheckoutSession,
+    ).toHaveBeenCalledExactlyOnceWith({
+      businessId: BUSINESS.id,
+      planPriceId: "price_chat_only",
+      successUrl:
+        "https://simplassist.com/onboarding?checkout=success&session_id={CHECKOUT_SESSION_ID}",
+      cancelUrl: "https://simplassist.com/onboarding?checkout=canceled",
+      agreementId: AGREEMENT_ID,
+    });
+    // The first-purchase entry point is never used for a second generation.
+    expect(mocks.createCheckoutSession).not.toHaveBeenCalled();
+    expect(mocks.finalizePaidCheckout).not.toHaveBeenCalled();
+  });
+
+  it("never pre-applies a carried gift code to a re-subscribe", async () => {
+    configureEnded();
+    mocks.canStartChatOnlyReacquisition.mockResolvedValue(true);
+
+    const response = await POST(
+      new NextRequest("http://localhost:8080/api/billing/checkout", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: "sa_gift_code=FREEMONTH",
+        },
+        body: JSON.stringify({ plan: "chat_only", mode: "onboarding" }),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(giftMocks.resolveCarriedPromotionCodeId).not.toHaveBeenCalled();
+  });
+
+  it("still requires the service agreement before any re-subscribe Checkout", async () => {
+    configureEnded();
+    mocks.canStartChatOnlyReacquisition.mockResolvedValue(true);
+    agreementChecks.require.mockRejectedValueOnce(
+      new ServiceAgreementError("service_agreement_required", 400),
+    );
+
+    const response = await POST(request("onboarding", "chat_only"));
+
+    expect(response.status).toBe(400);
+    expect(
+      mocks.createChatOnlyReacquisitionCheckoutSession,
+    ).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a suspended workspace", { operations_suspended_at: "2026-08-19T12:00:00.000Z" }, "account_suspended"],
+    ["a comped workspace", { billing_comped: true }, "chat_only_not_available"],
+    ["a pilot workspace", { billing_pilot: true }, "chat_only_not_available"],
+  ] as const)("keeps %s out of re-subscribe", async (_label, business, code) => {
+    configureEnded(business);
+    mocks.canStartChatOnlyReacquisition.mockResolvedValue(true);
+
+    const response = await POST(request("onboarding", "chat_only"));
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code });
+    expect(
+      mocks.createChatOnlyReacquisitionCheckoutSession,
+    ).not.toHaveBeenCalled();
+    expect(mocks.createCheckoutSession).not.toHaveBeenCalled();
+  });
+
+  it("does not offer re-subscribe from the billing page mode", async () => {
+    configureEnded();
+    mocks.canStartChatOnlyReacquisition.mockResolvedValue(true);
+
+    const response = await POST(request("billing", "chat_only"));
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      code: "chat_only_onboarding_only",
+    });
+    expect(mocks.canStartChatOnlyReacquisition).not.toHaveBeenCalled();
+    expect(
+      mocks.createChatOnlyReacquisitionCheckoutSession,
+    ).not.toHaveBeenCalled();
+  });
+
+  it("does not probe re-subscribe while the rollout is off", async () => {
+    configureEnded();
+    vi.stubEnv("CHAT_ONLY_DIRECT_SALES_ENABLED", "0");
+    mocks.canStartChatOnlyReacquisition.mockResolvedValue(true);
+
+    const response = await POST(request("onboarding", "chat_only"));
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      code: "chat_only_reacquisition_not_supported",
+    });
+    expect(mocks.canStartChatOnlyReacquisition).not.toHaveBeenCalled();
+  });
+
+  it("answers contact support when the path itself cannot prove the earlier subscription is finished", async () => {
+    configureEnded();
+    mocks.canStartChatOnlyReacquisition.mockResolvedValue(true);
+    mocks.createChatOnlyReacquisitionCheckoutSession.mockRejectedValue(
+      new mocks.ChatOnlyReacquisitionUnavailableError(),
+    );
+
+    const response = await POST(request("onboarding", "chat_only"));
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error:
+        "Chat Only subscription recovery needs support before a new Checkout can begin.",
+      code: "chat_only_reacquisition_not_supported",
+    });
+  });
+
+  it("asks the customer to wait while Stripe is still closing a never-paid attempt", async () => {
+    configureEnded();
+    mocks.canStartChatOnlyReacquisition.mockResolvedValue(true);
+    mocks.createChatOnlyReacquisitionCheckoutSession.mockRejectedValue(
+      new mocks.ChatOnlyCheckoutPendingExpiryError(),
+    );
+
+    const response = await POST(request("onboarding", "chat_only"));
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error:
+        "Your earlier payment attempt is still closing with our payment provider. Try again in about a day, or contact support.",
+      code: "chat_only_checkout_pending_expiry",
+    });
+  });
+
+  it("never sells a second subscription while Stripe says the first is still live", async () => {
+    configureEnded();
+    mocks.canStartChatOnlyReacquisition.mockResolvedValue(true);
+    mocks.createChatOnlyReacquisitionCheckoutSession.mockRejectedValue(
+      new mocks.ChatOnlySubscriptionStillActiveError(),
+    );
+
+    const response = await POST(request("onboarding", "chat_only"));
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      code: "subscription_payment_sync_required",
+    });
+  });
+
+  it("tells the customer to try again after an expired earlier Checkout was closed", async () => {
+    configureEnded();
+    mocks.canStartChatOnlyReacquisition.mockResolvedValue(true);
+    mocks.createChatOnlyReacquisitionCheckoutSession.mockRejectedValue(
+      new mocks.ChatOnlyCheckoutSessionExpiredError(),
+    );
+
+    const response = await POST(request("onboarding", "chat_only"));
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      code: "chat_only_checkout_expired",
+    });
   });
 });

@@ -6,11 +6,10 @@ const mocks = vi.hoisted(() => ({
   constructEvent: vi.fn(),
   retrieve: vi.fn(),
   from: vi.fn(),
-  insert: vi.fn(),
+  claim: vi.fn(),
   update: vi.fn(),
   eq: vi.fn(),
   is: vi.fn(),
-  not: vi.fn(),
   select: vi.fn(),
   rpc: vi.fn(),
   syncCheckoutSession: vi.fn(),
@@ -27,7 +26,15 @@ vi.mock("@/lib/stripe/client", () => ({
   },
 }));
 vi.mock("@/lib/supabase/admin", () => ({
-  supabaseAdmin: { from: mocks.from, rpc: mocks.rpc },
+  supabaseAdmin: {
+    from: mocks.from,
+    // The event claim has its own mock so `mocks.rpc` keeps meaning "a
+    // business RPC ran" in every assertion below.
+    rpc: (name: string, args: unknown) =>
+      name === "claim_stripe_webhook_event"
+        ? mocks.claim(name, args)
+        : mocks.rpc(name, args),
+  },
 }));
 vi.mock("@/lib/stripe/subscriptionSync", () => ({
   syncCheckoutSession: mocks.syncCheckoutSession,
@@ -46,6 +53,15 @@ import { POST as stripeWebhook } from "./route";
 const BUSINESS_ID = "00000000-0000-4000-8000-000000000001";
 const CUSTOMER_ID = "cus_test_webhook";
 const SUBSCRIPTION_ID = "sub_test_webhook";
+const CLAIM_TOKEN = "70000000-0000-4000-8000-000000000001";
+
+function claimResult(
+  outcome: "claimed" | "in_progress" | "completed",
+  token: string | null = outcome === "claimed" ? CLAIM_TOKEN : null,
+  reclaimed = false,
+) {
+  return { data: [{ outcome, token, reclaimed }], error: null };
+}
 
 function event(
   type: Stripe.Event.Type,
@@ -80,35 +96,29 @@ beforeEach(() => {
   vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_unit_only");
   vi.stubEnv("STRIPE_WEBHOOK_SECRET", "whsec_test_only");
   vi.spyOn(console, "error").mockImplementation(() => undefined);
-  mocks.insert.mockResolvedValue({ error: null });
+  mocks.claim.mockReset().mockResolvedValue(claimResult("claimed"));
   // The builder is both awaited mid-chain and chained onward, matching the
   // real thenable query builder: markStripeEventProcessed awaits
-  // .update().eq(); markStripeEventFailed awaits .update().eq().is(); the
-  // re-claim chains .update().eq().is().not().select(). So eq and is each
-  // return a thenable that also carries the next chain step.
-  mocks.select.mockResolvedValue({ data: [], error: null });
-  mocks.not.mockImplementation(() => ({ select: mocks.select }));
-  mocks.is.mockImplementation(() => {
-    const result = Promise.resolve({ error: null });
-    return {
-      not: mocks.not,
-      then: result.then.bind(result),
-      catch: result.catch.bind(result),
-    };
+  // .update().eq().eq().select(); markStripeEventFailed awaits
+  // .update().eq().eq().is(). So eq returns a thenable that also carries the
+  // next chain step.
+  mocks.select.mockReset().mockResolvedValue({
+    data: [{ id: "evt_settled" }],
+    error: null,
   });
-  mocks.eq.mockImplementation(() => {
+  mocks.is.mockReset().mockImplementation(() => Promise.resolve({ error: null }));
+  mocks.eq.mockReset().mockImplementation(() => {
     const result = Promise.resolve({ error: null });
     return {
+      eq: mocks.eq,
       is: mocks.is,
+      select: mocks.select,
       then: result.then.bind(result),
       catch: result.catch.bind(result),
     };
   });
   mocks.update.mockImplementation(() => ({ eq: mocks.eq }));
-  mocks.from.mockReturnValue({
-    insert: mocks.insert,
-    update: mocks.update,
-  });
+  mocks.from.mockReturnValue({ update: mocks.update });
 });
 
 afterEach(() => {
@@ -201,7 +211,7 @@ describe("POST /api/stripe/webhook", () => {
       mocks.constructEvent.mockReturnValue(
         event("checkout.session.completed", session),
       );
-      mocks.insert.mockResolvedValueOnce({ error: { code: "23505" } });
+      mocks.claim.mockResolvedValueOnce(claimResult("completed"));
 
       const response = await stripeWebhook(request());
 
@@ -216,11 +226,8 @@ describe("POST /api/stripe/webhook", () => {
     it("reclaims and reconciles a previously failed review activation", async () => {
       const reviewEvent = event("checkout.session.completed", session);
       mocks.constructEvent.mockReturnValue(reviewEvent);
-      mocks.insert.mockResolvedValueOnce({ error: { code: "23505" } });
-      mocks.select.mockResolvedValueOnce({
-        data: [{ id: reviewEvent.id }],
-        error: null,
-      });
+      // The database hands a recorded failure straight back as a new claim.
+      mocks.claim.mockResolvedValueOnce(claimResult("claimed"));
 
       const response = await stripeWebhook(request());
 
@@ -228,7 +235,10 @@ describe("POST /api/stripe/webhook", () => {
       expect(mocks.synchronizeReviewSmsCheckout).toHaveBeenCalledExactlyOnceWith(
         session,
       );
-      expect(mocks.not).toHaveBeenCalledWith("processing_error", "is", null);
+      expect(mocks.claim).toHaveBeenCalledExactlyOnceWith(
+        "claim_stripe_webhook_event",
+        { p_event_id: reviewEvent.id, p_event_type: reviewEvent.type },
+      );
       expect(mocks.finalizePaidCheckout).not.toHaveBeenCalled();
     });
 
@@ -242,7 +252,7 @@ describe("POST /api/stripe/webhook", () => {
       const response = await stripeWebhook(request());
 
       expect(response.status).toBe(400);
-      expect(mocks.insert).not.toHaveBeenCalled();
+      expect(mocks.claim).not.toHaveBeenCalled();
       expect(mocks.synchronizeReviewSmsCheckout).not.toHaveBeenCalled();
     });
   });
@@ -252,7 +262,7 @@ describe("POST /api/stripe/webhook", () => {
 
     expect(response.status).toBe(400);
     expect(mocks.constructEvent).not.toHaveBeenCalled();
-    expect(mocks.insert).not.toHaveBeenCalled();
+    expect(mocks.claim).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -283,7 +293,7 @@ describe("POST /api/stripe/webhook", () => {
     await expect(response.json()).resolves.toEqual({
       error: "Invalid event provenance",
     });
-    expect(mocks.insert).not.toHaveBeenCalled();
+    expect(mocks.claim).not.toHaveBeenCalled();
     expect(mocks.syncStripeSubscription).not.toHaveBeenCalled();
     expect(mocks.retrieve).not.toHaveBeenCalled();
     expect(mocks.rpc).not.toHaveBeenCalled();
@@ -314,7 +324,7 @@ describe("POST /api/stripe/webhook", () => {
     await expect(response.json()).resolves.toEqual({
       error: "Invalid event provenance",
     });
-    expect(mocks.insert).not.toHaveBeenCalled();
+    expect(mocks.claim).not.toHaveBeenCalled();
     expect(mocks.syncStripeSubscription).not.toHaveBeenCalled();
     expect(mocks.retrieve).not.toHaveBeenCalled();
     expect(mocks.rpc).not.toHaveBeenCalled();
@@ -331,7 +341,7 @@ describe("POST /api/stripe/webhook", () => {
       const response = await stripeWebhook(request());
 
       expect(response.status).toBe(400);
-      expect(mocks.insert).not.toHaveBeenCalled();
+      expect(mocks.claim).not.toHaveBeenCalled();
       expect(mocks.syncStripeSubscription).not.toHaveBeenCalled();
     },
   );
@@ -438,14 +448,7 @@ describe("POST /api/stripe/webhook", () => {
       processing_error: expect.stringContaining("serialization failure"),
     });
 
-    mocks.insert.mockResolvedValue({
-      error: { code: "23505", message: "duplicate key" },
-    });
-    mocks.select.mockResolvedValue({
-      data: [{ id: checkoutEvent.id }],
-      error: null,
-    });
-
+    // Stripe redelivers the same event; the recorded failure is claimable.
     const retried = await stripeWebhook(request());
 
     expect(retried.status).toBe(200);
@@ -739,9 +742,7 @@ describe("POST /api/stripe/webhook", () => {
       id: SUBSCRIPTION_ID,
     });
     mocks.constructEvent.mockReturnValue(subscriptionEvent);
-    mocks.insert.mockResolvedValue({
-      error: { code: "23505", message: "duplicate key" },
-    });
+    mocks.claim.mockResolvedValue(claimResult("completed"));
 
     const response = await stripeWebhook(request());
 
@@ -751,11 +752,8 @@ describe("POST /api/stripe/webhook", () => {
       duplicate: true,
     });
     expect(mocks.syncStripeSubscription).not.toHaveBeenCalled();
-    // The re-claim probe runs (update with a cleared error) but no
-    // processed marker is ever written for a suppressed duplicate.
-    expect(mocks.update).not.toHaveBeenCalledWith(
-      expect.objectContaining({ processed_at: expect.any(String) }),
-    );
+    // Nothing is written for an already processed event.
+    expect(mocks.update).not.toHaveBeenCalled();
   });
 
   it("ignores invoice failures without a string customer id", async () => {
@@ -928,19 +926,29 @@ describe("POST /api/stripe/webhook", () => {
     expect(mocks.syncStripeSubscription).toHaveBeenCalledWith(subscription);
   });
 
-  it("re-claims a finished-failed event on Stripe redelivery and reprocesses it", async () => {
+  it("claims through the database with the event id and type before any business logic", async () => {
     const subscription = { id: SUBSCRIPTION_ID, status: "canceled" };
-    mocks.constructEvent.mockReturnValue(
-      event("customer.subscription.deleted", subscription),
+    const deleted = event("customer.subscription.deleted", subscription);
+    mocks.constructEvent.mockReturnValue(deleted);
+
+    const response = await stripeWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.claim).toHaveBeenCalledExactlyOnceWith(
+      "claim_stripe_webhook_event",
+      { p_event_id: deleted.id, p_event_type: "customer.subscription.deleted" },
     );
-    mocks.insert.mockResolvedValue({
-      error: { code: "23505", message: "duplicate key" },
-    });
-    // Prior attempt finished-failed: the CAS re-claim wins a row.
-    mocks.select.mockResolvedValue({
-      data: [{ id: "evt_test_reclaim" }],
-      error: null,
-    });
+    expect(mocks.claim.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.syncStripeSubscription.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("processes a re-claimed event (recorded failure or stale attempt) and settles it with the new token", async () => {
+    const subscription = { id: SUBSCRIPTION_ID, status: "canceled" };
+    const deleted = event("customer.subscription.deleted", subscription);
+    mocks.constructEvent.mockReturnValue(deleted);
+    const takeoverToken = "70000000-0000-4000-8000-000000000002";
+    mocks.claim.mockResolvedValue(claimResult("claimed", takeoverToken, true));
     mocks.syncStripeSubscription.mockResolvedValue({
       businessId: BUSINESS_ID,
       customerId: CUSTOMER_ID,
@@ -952,72 +960,104 @@ describe("POST /api/stripe/webhook", () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ received: true });
+    // Deletion is final, so the delivered copy is applied without a re-read.
+    expect(mocks.retrieve).not.toHaveBeenCalled();
     expect(mocks.syncStripeSubscription).toHaveBeenCalledWith(subscription);
-    // The claim was taken by clearing the error, then the retry succeeded
-    // and wrote the processed marker.
-    expect(mocks.update).toHaveBeenCalledWith({ processing_error: null });
-    expect(mocks.update).toHaveBeenCalledWith(
-      expect.objectContaining({ processed_at: expect.any(String) }),
-    );
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith({
+      processed_at: expect.any(String),
+      processing_error: null,
+    });
+    // Only the attempt holding the claim may settle the row.
+    expect(mocks.eq.mock.calls).toEqual([
+      ["id", deleted.id],
+      ["claim_token", takeoverToken],
+    ]);
   });
 
-  it("keeps acking duplicates while the first attempt is in flight", async () => {
+  it.each([
+    "customer.subscription.created",
+    "customer.subscription.updated",
+    "customer.subscription.pending_update_applied",
+    "customer.subscription.pending_update_expired",
+  ] as const)(
+    "applies the subscription as it is now, not the old copy, when a %s event is retried",
+    async (type) => {
+      // The event says past_due; the customer has paid since.
+      const delivered = { id: SUBSCRIPTION_ID, status: "past_due" };
+      const live = { id: SUBSCRIPTION_ID, status: "active" };
+      mocks.constructEvent.mockReturnValue(event(type, delivered));
+      mocks.claim.mockResolvedValue(claimResult("claimed", CLAIM_TOKEN, true));
+      mocks.retrieve.mockResolvedValue(live);
+
+      const response = await stripeWebhook(request());
+
+      expect(response.status).toBe(200);
+      expect(mocks.retrieve).toHaveBeenCalledExactlyOnceWith(SUBSCRIPTION_ID);
+      expect(mocks.syncStripeSubscription).toHaveBeenCalledExactlyOnceWith(live);
+    },
+  );
+
+  it("applies a subscription event as delivered on its first attempt, with no extra Stripe read", async () => {
+    const delivered = { id: SUBSCRIPTION_ID, status: "active" };
     mocks.constructEvent.mockReturnValue(
-      event("customer.subscription.updated", { id: SUBSCRIPTION_ID }),
+      event("customer.subscription.updated", delivered),
     );
-    mocks.insert.mockResolvedValue({
-      error: { code: "23505", message: "duplicate key" },
-    });
-    // In-flight rows have processing_error NULL, so the CAS matches nothing.
-    mocks.select.mockResolvedValue({ data: [], error: null });
 
     const response = await stripeWebhook(request());
 
     expect(response.status).toBe(200);
+    expect(mocks.retrieve).not.toHaveBeenCalled();
+    expect(mocks.syncStripeSubscription).toHaveBeenCalledExactlyOnceWith(delivered);
+  });
+
+  it("records a failure and writes nothing when the live subscription cannot be read on a retry", async () => {
+    mocks.constructEvent.mockReturnValue(
+      event("customer.subscription.updated", { id: SUBSCRIPTION_ID, status: "past_due" }),
+    );
+    mocks.claim.mockResolvedValue(claimResult("claimed", CLAIM_TOKEN, true));
+    mocks.retrieve.mockRejectedValue(new Error("stripe unavailable"));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const response = await stripeWebhook(request());
+
+    expect(response.status).toBe(500);
+    expect(mocks.syncStripeSubscription).not.toHaveBeenCalled();
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith({
+      processing_error: expect.any(String),
+    });
+  });
+
+  it("asks Stripe to retry while another attempt still holds the event, and writes nothing", async () => {
+    mocks.constructEvent.mockReturnValue(
+      event("customer.subscription.updated", { id: SUBSCRIPTION_ID }),
+    );
+    mocks.claim.mockResolvedValue(claimResult("in_progress"));
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    const response = await stripeWebhook(request());
+
+    // A 2xx here would end Stripe's retries; if the holder then died the
+    // event would never be applied.
+    expect(response.status).toBe(503);
     await expect(response.json()).resolves.toEqual({
-      received: true,
-      duplicate: true,
+      error: "Event is still being processed",
     });
     expect(mocks.syncStripeSubscription).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
   });
 
-  it("re-claims only finished-failed rows: the CAS predicate excludes processed and in-flight events", async () => {
-    mocks.constructEvent.mockReturnValue(
-      event("customer.subscription.updated", { id: SUBSCRIPTION_ID }),
-    );
-    mocks.insert.mockResolvedValue({
-      error: { code: "23505", message: "duplicate key" },
-    });
-    mocks.select.mockResolvedValue({ data: [], error: null });
-
-    const response = await stripeWebhook(request());
-
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({
-      received: true,
-      duplicate: true,
-    });
-    // The claimability predicate itself: only rows that finished AND failed.
-    expect(mocks.update).toHaveBeenCalledWith({ processing_error: null });
-    expect(mocks.eq).toHaveBeenCalledWith("id", expect.any(String));
-    expect(mocks.is).toHaveBeenCalledWith("processed_at", null);
-    expect(mocks.not).toHaveBeenCalledWith("processing_error", "is", null);
-  });
-
-  it("lets exactly one of two simultaneous retries win the re-claim", async () => {
-    // The real serialization is Postgres single-statement atomicity (the
-    // loser's WHERE re-evaluates after the row lock); this pins the route's
-    // handling of the two outcomes.
+  it("lets exactly one of two simultaneous deliveries process the event", async () => {
+    // The real serialization is the single-statement claim in Postgres
+    // (covered by the database tests); this pins the route's handling of the
+    // two outcomes.
     const subscription = { id: SUBSCRIPTION_ID, status: "canceled" };
     mocks.constructEvent.mockReturnValue(
       event("customer.subscription.deleted", subscription),
     );
-    mocks.insert.mockResolvedValue({
-      error: { code: "23505", message: "duplicate key" },
-    });
-    mocks.select
-      .mockResolvedValueOnce({ data: [{ id: "evt_race" }], error: null })
-      .mockResolvedValueOnce({ data: [], error: null });
+    mocks.claim
+      .mockResolvedValueOnce(claimResult("claimed"))
+      .mockResolvedValueOnce(claimResult("in_progress"));
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
     mocks.syncStripeSubscription.mockResolvedValue({
       businessId: BUSINESS_ID,
       customerId: CUSTOMER_ID,
@@ -1029,22 +1069,16 @@ describe("POST /api/stripe/webhook", () => {
       stripeWebhook(request()),
       stripeWebhook(request()),
     ]);
-    const bodies = await Promise.all([first.json(), second.json()]);
 
-    expect(first.status).toBe(200);
-    expect(second.status).toBe(200);
+    expect([first.status, second.status].sort()).toEqual([200, 503]);
     expect(mocks.syncStripeSubscription).toHaveBeenCalledTimes(1);
-    expect(bodies.filter((body) => body.duplicate === true)).toHaveLength(1);
   });
 
-  it("throws without processing when the re-claim query errors, so no event runs unclaimed", async () => {
+  it("throws without processing when the claim errors, so no event runs unclaimed", async () => {
     mocks.constructEvent.mockReturnValue(
       event("customer.subscription.updated", { id: SUBSCRIPTION_ID }),
     );
-    mocks.insert.mockResolvedValue({
-      error: { code: "23505", message: "duplicate key" },
-    });
-    mocks.select.mockResolvedValue({
+    mocks.claim.mockResolvedValue({
       data: null,
       error: { message: "connection reset" },
     });
@@ -1052,11 +1086,68 @@ describe("POST /api/stripe/webhook", () => {
     // claimStripeEvent runs before the processing try/catch, so an unknown
     // claim state propagates (Next.js turns it into a 500 → Stripe retries).
     await expect(stripeWebhook(request())).rejects.toThrow(
-      /Failed to evaluate re-claim/,
+      /Failed to claim event/,
     );
     expect(mocks.syncStripeSubscription).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["no row", { data: [], error: null }],
+    ["a null result", { data: null, error: null }],
+    ["an unknown outcome", { data: [{ outcome: "maybe", token: CLAIM_TOKEN, reclaimed: false }], error: null }],
+    ["a claim without a token", { data: [{ outcome: "claimed", token: null, reclaimed: false }], error: null }],
+    ["a claim with an empty token", { data: [{ outcome: "claimed", token: "", reclaimed: false }], error: null }],
+    ["a claim that does not say whether it is a retry", { data: [{ outcome: "claimed", token: CLAIM_TOKEN }], error: null }],
+    ["a bare boolean", { data: true, error: null }],
+  ])("fails closed when the claim returns %s", async (_label, result) => {
+    mocks.constructEvent.mockReturnValue(
+      event("customer.subscription.updated", { id: SUBSCRIPTION_ID }),
+    );
+    mocks.claim.mockResolvedValue(result);
+
+    await expect(stripeWebhook(request())).rejects.toThrow(
+      /Claim returned an invalid result/,
+    );
+    expect(mocks.syncStripeSubscription).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it("accepts a single-object claim result as well as a one-row array", async () => {
+    mocks.constructEvent.mockReturnValue(
+      event("customer.subscription.updated", { id: SUBSCRIPTION_ID }),
+    );
+    mocks.claim.mockResolvedValue({
+      data: { outcome: "claimed", token: CLAIM_TOKEN, reclaimed: false },
+      error: null,
+    });
+
+    const response = await stripeWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.syncStripeSubscription).toHaveBeenCalledTimes(1);
+  });
+
+  it("acknowledges finished work whose claim was taken over, without failing the delivery", async () => {
+    const subscription = { id: SUBSCRIPTION_ID, status: "active" };
+    mocks.constructEvent.mockReturnValue(
+      event("customer.subscription.updated", subscription),
+    );
+    // The processed marker matches no row: another attempt owns it now.
+    mocks.select.mockResolvedValue({ data: [], error: null });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    const response = await stripeWebhook(request());
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ received: true });
+    expect(mocks.syncStripeSubscription).toHaveBeenCalledWith(subscription);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("a newer attempt now holds the claim"),
+    );
+    // No failure is recorded against the new owner's row.
     expect(mocks.update).not.toHaveBeenCalledWith(
-      expect.objectContaining({ processed_at: expect.any(String) }),
+      expect.objectContaining({ processing_error: expect.any(String) }),
     );
   });
 
@@ -1154,17 +1245,11 @@ describe("POST /api/stripe/webhook", () => {
       subscriptionId: SUBSCRIPTION_ID,
       plan: "sms_only",
     });
-    // First .eq() call is markStripeEventProcessed's terminal await; make
-    // that write fail while later chain calls keep the default behavior.
-    mocks.eq.mockImplementationOnce(() => {
-      const result = Promise.resolve({
-        error: { message: "marker write failed" },
-      });
-      return {
-        is: mocks.is,
-        then: result.then.bind(result),
-        catch: result.catch.bind(result),
-      };
+    // markStripeEventProcessed awaits .select(); make that write fail while
+    // the failure marker that follows keeps the default behavior.
+    mocks.select.mockResolvedValueOnce({
+      data: null,
+      error: { message: "marker write failed" },
     });
 
     const response = await stripeWebhook(request());
@@ -1189,7 +1274,9 @@ describe("POST /api/stripe/webhook", () => {
     const response = await stripeWebhook(request());
 
     expect(response.status).toBe(500);
-    // markStripeEventFailed's WHERE includes processed_at IS NULL.
+    // markStripeEventFailed's WHERE includes processed_at IS NULL, and only
+    // the attempt holding the claim may record a failure.
     expect(mocks.is).toHaveBeenCalledWith("processed_at", null);
+    expect(mocks.eq).toHaveBeenCalledWith("claim_token", CLAIM_TOKEN);
   });
 });

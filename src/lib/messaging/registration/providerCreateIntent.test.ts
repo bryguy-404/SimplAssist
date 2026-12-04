@@ -19,6 +19,7 @@ import { APIConnectionError, APIConnectionTimeoutError, APIError } from "telnyx"
 import {
   beginProviderCreateIntent,
   ProviderCreateReconciliationRequiredError,
+  readUnresolvedProviderCreateIntent,
   releaseProviderCreateIntentIfRejected,
   resolveProviderCreateIntent,
   resolveProviderCreateIntentForPayload,
@@ -290,6 +291,65 @@ describe("provider create intent fence", () => {
     ).rejects.toThrow("intent was not resolved");
   });
 
+  describe("reading the unresolved earlier attempt", () => {
+    it("returns the oldest started intent for the exact business and step", async () => {
+      queueResults({
+        data: {
+          id: INTENT_ID,
+          created_at: "2026-12-01T12:00:00.000Z",
+          raw_payload: { phoneNumber: PHONE_NUMBER, version: 1 },
+        },
+        error: null,
+      });
+
+      await expect(
+        readUnresolvedProviderCreateIntent({
+          businessId: BUSINESS_ID,
+          spec: PHONE_SPEC,
+        })
+      ).resolves.toEqual({
+        id: INTENT_ID,
+        createdAt: "2026-12-01T12:00:00.000Z",
+        rawPayload: { phoneNumber: PHONE_NUMBER, version: 1 },
+      });
+
+      expect(mocks.from).toHaveBeenCalledWith("telnyx_registration_events");
+      expect(chains).toHaveLength(1);
+      expect(chains[0].eq.mock.calls).toEqual([
+        ["business_id", BUSINESS_ID],
+        ["event_type", "phone_number_order_create_intent"],
+        ["status", "started"],
+      ]);
+      expect(chains[0].order).toHaveBeenCalledWith("created_at", {
+        ascending: true,
+      });
+      expect(chains[0].update).not.toHaveBeenCalled();
+      expect(chains[0].insert).not.toHaveBeenCalled();
+    });
+
+    it("returns null when nothing is unresolved", async () => {
+      queueResults({ data: null, error: null });
+
+      await expect(
+        readUnresolvedProviderCreateIntent({
+          businessId: BUSINESS_ID,
+          spec: PHONE_SPEC,
+        })
+      ).resolves.toBeNull();
+    });
+
+    it("throws instead of reporting nothing when the read fails", async () => {
+      queueResults({ data: null, error: { message: "read unavailable" } });
+
+      await expect(
+        readUnresolvedProviderCreateIntent({
+          businessId: BUSINESS_ID,
+          spec: PHONE_SPEC,
+        })
+      ).rejects.toThrow("read unavailable");
+    });
+  });
+
   describe("a Retry that meets an unresolved earlier attempt", () => {
     const NOW = Date.parse("2026-12-03T18:00:00.000Z");
     const WAIT_MS = 15 * 60_000;
@@ -375,6 +435,69 @@ describe("provider create intent fence", () => {
       expect(chains[1].eq).toHaveBeenCalledWith("status", "started");
       expect(chains[2].insert).toHaveBeenCalledTimes(1);
       expect(mocks.alertBlockedProviderCreate).not.toHaveBeenCalled();
+    });
+
+    it("retires an old intent when the caller's proof names that same intent", async () => {
+      vi.useFakeTimers({ now: NOW });
+      queueResults(
+        {
+          data: {
+            id: OTHER_INTENT_ID,
+            created_at: new Date(NOW - WAIT_MS).toISOString(),
+          },
+          error: null,
+        },
+        { error: null },
+        { data: { id: INTENT_ID }, error: null },
+        { data: { id: INTENT_ID }, error: null }
+      );
+
+      await expect(
+        beginProviderCreateIntent({
+          businessId: BUSINESS_ID,
+          spec: PHONE_SPEC,
+          rawPayload: { phoneNumber: PHONE_NUMBER },
+          abandonUnresolvedAfterMs: WAIT_MS,
+          abandonUnresolvedIntentId: OTHER_INTENT_ID,
+        })
+      ).resolves.toBe(INTENT_ID);
+
+      expect(chains[1].update).toHaveBeenCalledWith(
+        expect.objectContaining({ status: "abandoned" })
+      );
+      expect(chains[1].eq).toHaveBeenCalledWith("id", OTHER_INTENT_ID);
+      expect(mocks.alertBlockedProviderCreate).not.toHaveBeenCalled();
+    });
+
+    it("keeps refusing, with no promise to clear, when the proof was about a different intent", async () => {
+      vi.useFakeTimers({ now: NOW });
+      // Another request replaced the intent after the caller ran its proof.
+      queueResults({
+        data: {
+          id: INTENT_ID,
+          created_at: new Date(NOW - WAIT_MS * 10).toISOString(),
+        },
+        error: null,
+      });
+
+      await expect(
+        beginProviderCreateIntent({
+          businessId: BUSINESS_ID,
+          spec: PHONE_SPEC,
+          rawPayload: { phoneNumber: PHONE_NUMBER },
+          abandonUnresolvedAfterMs: WAIT_MS,
+          abandonUnresolvedIntentId: OTHER_INTENT_ID,
+        })
+      ).rejects.toBeInstanceOf(ProviderCreateReconciliationRequiredError);
+
+      expect(mocks.from).toHaveBeenCalledTimes(1);
+      expect(chains[0].update).not.toHaveBeenCalled();
+      expect(mocks.alertBlockedProviderCreate).toHaveBeenCalledWith({
+        businessId: BUSINESS_ID,
+        resourceType: "phone_number",
+        intentId: INTENT_ID,
+        clearsAt: null,
+      });
     });
 
     it("fails closed when the stale intent cannot be retired", async () => {

@@ -221,6 +221,178 @@ export async function expireChatOnlyCheckoutAttempt(args: {
   requireTrue("expire", data, error);
 }
 
+/**
+ * What the database says about starting another Chat Only Checkout for a
+ * business whose earlier subscription has ended (migration
+ * 20261204200000_chat_only_resubscribe).
+ *
+ *   first_time           no subscription-bound history; the original flow.
+ *   new_generation       every earlier subscription is retired; a new attempt
+ *                        may be created.
+ *   resume_live          the one live attempt may continue. When it carries a
+ *                        subscription id, that subscription was never paid and
+ *                        must be retired before a new attempt can exist.
+ *   retirement_required  the ended subscription has to be re-read from Stripe
+ *                        and retired first.
+ *   unavailable          anything else, including "this database does not
+ *                        have the migration yet". Callers keep the existing
+ *                        contact-support behaviour.
+ */
+export type ChatOnlyReacquisitionDecision =
+  | { decision: "first_time" }
+  | { decision: "new_generation" }
+  | {
+      decision: "resume_live";
+      attemptId: string;
+      subscriptionId: string | null;
+      customerId: string | null;
+    }
+  | {
+      decision: "retirement_required";
+      attemptId: string;
+      subscriptionId: string;
+      customerId: string;
+    }
+  | { decision: "unavailable"; reason: string };
+
+/**
+ * Read-only. Never throws: a missing function (migration not applied yet), a
+ * database error, or an unexpected shape all mean "unavailable", which is
+ * exactly the behaviour that existed before re-subscribe was supported.
+ */
+export async function readChatOnlyReacquisitionDecision(
+  businessId: string,
+): Promise<ChatOnlyReacquisitionDecision> {
+  let data: unknown;
+  let error: unknown;
+  try {
+    ({ data, error } = await supabaseAdmin.rpc(
+      "chat_only_reacquisition_decision",
+      { p_business_id: businessId },
+    ));
+  } catch {
+    return { decision: "unavailable", reason: "decision_failed" };
+  }
+
+  if (error) {
+    if (isMissingFunctionError(error)) {
+      return { decision: "unavailable", reason: "not_installed" };
+    }
+    console.warn("[stripe:chat-checkout] reacquisition decision failed", {
+      code: isRecord(error) && typeof error.code === "string"
+        ? error.code
+        : null,
+    });
+    return { decision: "unavailable", reason: "decision_failed" };
+  }
+
+  if (!isRecord(data) || typeof data.decision !== "string") {
+    return { decision: "unavailable", reason: "invalid_response" };
+  }
+
+  if (data.decision === "first_time" || data.decision === "new_generation") {
+    return { decision: data.decision };
+  }
+
+  if (data.decision === "unavailable") {
+    return {
+      decision: "unavailable",
+      reason:
+        typeof data.reason === "string" && /^[a-z_]{1,64}$/.test(data.reason)
+          ? data.reason
+          : "unspecified",
+    };
+  }
+
+  const subscriptionId = data.stripe_subscription_id ?? null;
+  const customerId = data.stripe_customer_id ?? null;
+
+  if (
+    data.decision === "resume_live" &&
+    isUuid(data.attempt_id) &&
+    (subscriptionId === null || isStripeSubscriptionId(subscriptionId)) &&
+    isNullableStripeCustomerId(customerId) &&
+    // A live attempt that carries a subscription always reports its customer.
+    (subscriptionId === null || customerId !== null)
+  ) {
+    return {
+      decision: "resume_live",
+      attemptId: data.attempt_id,
+      subscriptionId,
+      customerId,
+    };
+  }
+
+  if (
+    data.decision === "retirement_required" &&
+    isUuid(data.attempt_id) &&
+    isStripeSubscriptionId(subscriptionId) &&
+    isNullableStripeCustomerId(customerId) &&
+    customerId !== null
+  ) {
+    return {
+      decision: "retirement_required",
+      attemptId: data.attempt_id,
+      subscriptionId,
+      customerId,
+    };
+  }
+
+  return { decision: "unavailable", reason: "invalid_response" };
+}
+
+/**
+ * Whether a customer whose Chat Only subscription row says "ended" may be
+ * offered the pay button again. This is only a preview for the screen and an
+ * early answer for the Checkout route; the real decision is made again, with
+ * Stripe re-read, when Checkout is actually requested.
+ */
+export async function canStartChatOnlyReacquisition(
+  businessId: string,
+): Promise<boolean> {
+  const decision = await readChatOnlyReacquisitionDecision(businessId);
+  return (
+    decision.decision === "resume_live" ||
+    decision.decision === "retirement_required" ||
+    decision.decision === "new_generation"
+  );
+}
+
+/**
+ * Records that Stripe itself reported an attempt's subscription as finished
+ * for good. The database accepts only Stripe's two terminal statuses and
+ * re-checks every local binding under the business lock. Returns false when
+ * the database declines (the local state no longer matches); exact retries
+ * return true.
+ */
+export async function retireChatOnlyCheckoutAttempt(args: {
+  businessId: string;
+  attemptId: string;
+  subscriptionId: string;
+  customerId: string;
+  subscriptionStatus: "canceled" | "incomplete_expired";
+  /** Required, with its status, for an attempt that never completed. */
+  sessionId: string | null;
+  sessionStatus: "expired" | "complete" | null;
+}): Promise<boolean> {
+  const { data, error } = await supabaseAdmin.rpc(
+    "retire_chat_only_checkout_attempt",
+    {
+      p_business_id: args.businessId,
+      p_attempt_id: args.attemptId,
+      p_stripe_subscription_id: args.subscriptionId,
+      p_stripe_customer_id: args.customerId,
+      p_stripe_subscription_status: args.subscriptionStatus,
+      p_stripe_checkout_session_id: args.sessionId,
+      p_stripe_checkout_session_status: args.sessionStatus,
+    },
+  );
+
+  if (error) throwAttemptRpcError("retire", error);
+  if (typeof data !== "boolean") throw invalidResponse("retire");
+  return data;
+}
+
 function requireTrue(
   operation: string,
   data: unknown,
@@ -261,6 +433,14 @@ function databaseErrorText(error: unknown): string {
     .join(" ") || "database_error";
 }
 
+/** PostgREST (PGRST202) or Postgres (42883): the function does not exist. */
+function isMissingFunctionError(error: unknown): boolean {
+  return (
+    isRecord(error) &&
+    (error.code === "PGRST202" || error.code === "42883")
+  );
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -285,6 +465,15 @@ function isStripeSessionId(value: unknown): value is string {
     value.length >= 4 &&
     value.length <= 255 &&
     /^cs_[A-Za-z0-9_]+$/.test(value)
+  );
+}
+
+function isStripeSubscriptionId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length >= 5 &&
+    value.length <= 255 &&
+    /^sub_[A-Za-z0-9]+$/.test(value)
   );
 }
 

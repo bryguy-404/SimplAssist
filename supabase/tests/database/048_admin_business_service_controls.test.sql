@@ -4,7 +4,7 @@ CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 
 SET LOCAL search_path = public, extensions;
 
-SELECT plan(69);
+SELECT plan(70);
 
 -- ---------------------------------------------------------------------------
 -- Catalog, authorization, and exact durable shapes
@@ -1152,10 +1152,21 @@ SELECT is(
   'health v2 preserves the complete v1 row under identical combined filters'
 );
 
-SELECT is(
+-- The cap was raised from 75 to 2000 (20261203120000_admin_account_list_cap),
+-- so the fixture's accounts are no longer cut off at seventy-five.
+SELECT cmp_ok(
   (SELECT count(*)::integer FROM public.list_admin_business_health_v2()),
+  '>',
   75,
-  'health v2 retains the unfiltered seventy-five-row cap'
+  'health v2 no longer stops at seventy-five rows'
+);
+
+SELECT ok(
+  pg_get_functiondef(
+    'public.list_admin_business_health_v2(uuid,text,text,uuid,text,text)'
+      ::regprocedure
+  ) LIKE '%LIMIT 2000;%',
+  'health v2 is bounded by the two-thousand-row cap'
 );
 
 SELECT is(
@@ -1187,7 +1198,7 @@ SELECT is(
     )
   ),
   1,
-  'suspended filtering runs before the seventy-five-row cap'
+  'suspended filtering runs before the row cap'
 );
 
 SELECT ok(

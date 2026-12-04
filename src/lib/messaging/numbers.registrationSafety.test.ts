@@ -4,11 +4,14 @@ const mocks = vi.hoisted(() => ({
   listPhoneNumbers: vi.fn(),
   listAvailablePhoneNumbers: vi.fn(),
   createNumberOrder: vi.fn(),
+  listNumberOrders: vi.fn(),
   updatePhoneNumber: vi.fn(),
   updatePhoneMessaging: vi.fn(),
   from: vi.fn(),
   beginProviderCreateIntent: vi.fn(),
   resolveProviderCreateIntent: vi.fn(),
+  readUnresolvedProviderCreateIntent: vi.fn(),
+  releaseProviderCreateIntentIfRejected: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -19,7 +22,10 @@ vi.mock("@/lib/messaging/client", () => ({
       update: mocks.updatePhoneNumber,
       messaging: { update: mocks.updatePhoneMessaging },
     },
-    numberOrders: { create: mocks.createNumberOrder },
+    numberOrders: {
+      create: mocks.createNumberOrder,
+      list: mocks.listNumberOrders,
+    },
     availablePhoneNumbers: { list: mocks.listAvailablePhoneNumbers },
   },
 }));
@@ -29,6 +35,9 @@ vi.mock("@/lib/supabase/admin", () => ({
 vi.mock("@/lib/messaging/registration/providerCreateIntent", () => ({
   beginProviderCreateIntent: mocks.beginProviderCreateIntent,
   resolveProviderCreateIntent: mocks.resolveProviderCreateIntent,
+  readUnresolvedProviderCreateIntent: mocks.readUnresolvedProviderCreateIntent,
+  releaseProviderCreateIntentIfRejected:
+    mocks.releaseProviderCreateIntentIfRejected,
 }));
 
 import {
@@ -78,6 +87,30 @@ function phoneNumberList(
         }
       }
       options.onExhausted?.();
+    },
+  };
+}
+
+type NumberOrderListItem = {
+  id?: string;
+  status?: string;
+  created_at?: string;
+  customer_reference?: string;
+};
+
+function numberOrderList(
+  items: NumberOrderListItem[],
+  options: { throwAfter?: number } = {}
+) {
+  return {
+    data: items,
+    async *[Symbol.asyncIterator]() {
+      for (let index = 0; index < items.length; index += 1) {
+        yield items[index];
+        if (options.throwAfter === index + 1) {
+          throw new Error("later Telnyx order page failed");
+        }
+      }
     },
   };
 }
@@ -144,6 +177,9 @@ beforeEach(() => {
     "c0000000-0000-4000-8000-000000000381"
   );
   mocks.resolveProviderCreateIntent.mockResolvedValue(undefined);
+  mocks.readUnresolvedProviderCreateIntent.mockResolvedValue(null);
+  mocks.releaseProviderCreateIntentIfRejected.mockResolvedValue(false);
+  mocks.listNumberOrders.mockResolvedValue(numberOrderList([]));
 });
 
 describe("local number inventory", () => {
@@ -676,6 +712,413 @@ describe("number purchase ID provenance", () => {
 
     expect(mocks.createNumberOrder).not.toHaveBeenCalled();
     expect(mocks.listPhoneNumbers).not.toHaveBeenCalled();
+  });
+});
+
+describe("an earlier order attempt with an unknown outcome", () => {
+  const INTENT_SPEC = {
+    eventType: "phone_number_order_create_intent",
+    resourceType: "phone_number",
+  };
+  const ATTEMPT_STARTED_AT = "2026-12-01T12:00:00.000Z";
+  const FIFTEEN_MINUTES_MS = 15 * 60_000;
+
+  const EARLIER_INTENT_ID = "d0000000-0000-4000-8000-000000000381";
+  const PROOF_REQUEST_OPTIONS = { maxRetries: 1, timeout: 10_000 };
+
+  /** Listing 1 is filtered to the business; listing 2 is the whole account. */
+  function setOrderListings(
+    ownOrders: NumberOrderListItem[],
+    allOrders: NumberOrderListItem[] = ownOrders
+  ) {
+    mocks.listNumberOrders.mockImplementation(async (query: Record<string, unknown>) =>
+      numberOrderList("filter" in query ? ownOrders : allOrders)
+    );
+  }
+
+  function setUnresolvedAttempt(overrides: Record<string, unknown> = {}) {
+    mocks.readUnresolvedProviderCreateIntent.mockResolvedValue({
+      id: EARLIER_INTENT_ID,
+      createdAt: ATTEMPT_STARTED_AT,
+      rawPayload: { phoneNumber: PHONE_NUMBER, version: 1 },
+      ...overrides,
+    });
+  }
+
+  function expectNoRetirement() {
+    expect(mocks.beginProviderCreateIntent).toHaveBeenCalledOnce();
+    expect(mocks.beginProviderCreateIntent.mock.calls[0][0]).toEqual({
+      businessId: BUSINESS_ID,
+      spec: INTENT_SPEC,
+      rawPayload: { phoneNumber: PHONE_NUMBER },
+    });
+  }
+
+  function expectRetirementAllowed() {
+    expect(mocks.beginProviderCreateIntent).toHaveBeenCalledOnce();
+    expect(mocks.beginProviderCreateIntent.mock.calls[0][0]).toEqual({
+      businessId: BUSINESS_ID,
+      spec: INTENT_SPEC,
+      rawPayload: { phoneNumber: PHONE_NUMBER },
+      abandonUnresolvedAfterMs: FIFTEEN_MINUTES_MS,
+      // Only the attempt the proof was about may be retired.
+      abandonUnresolvedIntentId: EARLIER_INTENT_ID,
+    });
+  }
+
+  it("asks Telnyx nothing extra when there is no earlier attempt", async () => {
+    setOwnedNumberList();
+
+    await purchaseNumber(PHONE_NUMBER, BUSINESS_ID);
+
+    expect(mocks.readUnresolvedProviderCreateIntent).toHaveBeenCalledWith({
+      businessId: BUSINESS_ID,
+      spec: INTENT_SPEC,
+    });
+    expect(mocks.listNumberOrders).not.toHaveBeenCalled();
+    // Only the post-order ownership lookup.
+    expect(mocks.listPhoneNumbers).toHaveBeenCalledOnce();
+    expectNoRetirement();
+  });
+
+  it("allows the earlier attempt to be retired when Telnyx shows it bought nothing", async () => {
+    setUnresolvedAttempt();
+    mocks.listPhoneNumbers
+      .mockResolvedValueOnce(phoneNumberList([]))
+      .mockResolvedValueOnce(phoneNumberList([ownedNumber()]));
+
+    await purchaseNumber(PHONE_NUMBER, BUSINESS_ID);
+
+    // Two complete listings: this business's orders, then the whole account.
+    expect(mocks.listNumberOrders.mock.calls).toEqual([
+      [{ filter: { customer_reference: BUSINESS_ID } }, PROOF_REQUEST_OPTIONS],
+      [{ "page[size]": 250 }, PROOF_REQUEST_OPTIONS],
+    ]);
+    expect(mocks.listPhoneNumbers.mock.calls[0][1]).toEqual(PROOF_REQUEST_OPTIONS);
+    expectRetirementAllowed();
+    expect(mocks.createNumberOrder).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the block when only the whole-account listing shows the order", async () => {
+    // The filtered listing came back short; the answer must not rest on it.
+    setUnresolvedAttempt();
+    mocks.beginProviderCreateIntent.mockRejectedValue(
+      new Error("unresolved provider attempt")
+    );
+    setOrderListings(
+      [],
+      [
+        {
+          status: "pending",
+          created_at: "2026-12-01T12:00:02.000Z",
+          customer_reference: BUSINESS_ID,
+        },
+      ]
+    );
+
+    await expect(purchaseNumber(PHONE_NUMBER, BUSINESS_ID)).rejects.toThrow(
+      "unresolved provider attempt"
+    );
+
+    expectNoRetirement();
+    expect(mocks.createNumberOrder).not.toHaveBeenCalled();
+  });
+
+  it("does not let unrelated account orders hold the block", async () => {
+    // Orders placed by hand in the Telnyx portal carry no business reference,
+    // and other businesses' orders carry theirs.
+    setUnresolvedAttempt();
+    mocks.listPhoneNumbers
+      .mockResolvedValueOnce(phoneNumberList([]))
+      .mockResolvedValueOnce(phoneNumberList([ownedNumber()]));
+    setOrderListings(
+      [],
+      [
+        { status: "pending", created_at: "2026-12-01T12:00:02.000Z" },
+        {
+          status: "success",
+          created_at: "2026-12-01T12:00:02.000Z",
+          customer_reference: "00000000-0000-4000-8000-000000000999",
+        },
+      ]
+    );
+
+    await purchaseNumber(PHONE_NUMBER, BUSINESS_ID);
+
+    expectRetirementAllowed();
+  });
+
+  it("finishes the Telnyx lookups before the caller's last pre-payment check", async () => {
+    setUnresolvedAttempt();
+    mocks.listPhoneNumbers
+      .mockResolvedValueOnce(phoneNumberList([]))
+      .mockResolvedValueOnce(phoneNumberList([ownedNumber()]));
+    const beforePaidSubmit = vi.fn(async () => undefined);
+
+    await purchaseNumber(PHONE_NUMBER, BUSINESS_ID, { beforePaidSubmit });
+
+    const lastLookup = Math.max(...mocks.listNumberOrders.mock.invocationCallOrder);
+    expect(lastLookup).toBeLessThan(beforePaidSubmit.mock.invocationCallOrder[0]);
+    expect(beforePaidSubmit.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.beginProviderCreateIntent.mock.invocationCallOrder[0]
+    );
+    expect(mocks.beginProviderCreateIntent.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.createNumberOrder.mock.invocationCallOrder[0]
+    );
+  });
+
+  it("orders nothing when the pre-payment check refuses, even with proof in hand", async () => {
+    setUnresolvedAttempt();
+    const beforePaidSubmit = vi.fn(async () => {
+      throw new Error("claim lost");
+    });
+
+    await expect(
+      purchaseNumber(PHONE_NUMBER, BUSINESS_ID, { beforePaidSubmit })
+    ).rejects.toThrow("claim lost");
+
+    expect(mocks.beginProviderCreateIntent).not.toHaveBeenCalled();
+    expect(mocks.createNumberOrder).not.toHaveBeenCalled();
+  });
+
+  it("ignores failed orders, orders from before the attempt, and another business's orders", async () => {
+    setUnresolvedAttempt();
+    mocks.listPhoneNumbers
+      .mockResolvedValueOnce(phoneNumberList([]))
+      .mockResolvedValueOnce(phoneNumberList([ownedNumber()]));
+    mocks.listNumberOrders.mockResolvedValue(
+      numberOrderList([
+        {
+          status: "failure",
+          created_at: "2026-12-01T12:00:02.000Z",
+          customer_reference: BUSINESS_ID,
+        },
+        {
+          status: "success",
+          created_at: "2026-11-01T09:00:00.000Z",
+          customer_reference: BUSINESS_ID,
+        },
+        {
+          status: "pending",
+          created_at: "2026-12-01T12:00:02.000Z",
+          customer_reference: "00000000-0000-4000-8000-000000000999",
+        },
+      ])
+    );
+
+    await purchaseNumber(PHONE_NUMBER, BUSINESS_ID);
+
+    expectRetirementAllowed();
+  });
+
+  it.each([
+    ["pending", "2026-12-01T12:00:02.000Z"],
+    ["success", "2026-12-01T12:00:02.000Z"],
+    // Inside the clock allowance just before the attempt was recorded.
+    ["success", "2026-12-01T11:57:00.000Z"],
+    // No usable timestamp: cannot be ruled out.
+    ["pending", undefined],
+    ["success", "not-a-date"],
+    // An unknown status is never read as a failure.
+    [undefined, "2026-12-01T12:00:02.000Z"],
+  ])(
+    "keeps the block when Telnyx lists a %s order placed at %s",
+    async (status, createdAt) => {
+      setUnresolvedAttempt();
+      mocks.beginProviderCreateIntent.mockRejectedValue(
+        new Error("unresolved provider attempt")
+      );
+      mocks.listNumberOrders.mockResolvedValue(
+        numberOrderList([
+          {
+            status: "failure",
+            created_at: "2026-12-01T12:00:01.000Z",
+            customer_reference: BUSINESS_ID,
+          },
+          {
+            ...(status ? { status } : {}),
+            ...(createdAt ? { created_at: createdAt } : {}),
+            customer_reference: BUSINESS_ID,
+          },
+        ])
+      );
+
+      await expect(purchaseNumber(PHONE_NUMBER, BUSINESS_ID)).rejects.toThrow(
+        "unresolved provider attempt"
+      );
+
+      expectNoRetirement();
+      expect(mocks.createNumberOrder).not.toHaveBeenCalled();
+    }
+  );
+
+  it("keeps the block for a listed order that carries no business reference", async () => {
+    setUnresolvedAttempt();
+    mocks.beginProviderCreateIntent.mockRejectedValue(
+      new Error("unresolved provider attempt")
+    );
+    mocks.listNumberOrders.mockResolvedValue(
+      numberOrderList([
+        { status: "pending", created_at: "2026-12-01T12:00:02.000Z" },
+      ])
+    );
+
+    await expect(purchaseNumber(PHONE_NUMBER, BUSINESS_ID)).rejects.toThrow(
+      "unresolved provider attempt"
+    );
+
+    expectNoRetirement();
+  });
+
+  it("keeps the block when the business already owns the attempted number", async () => {
+    setUnresolvedAttempt();
+    setOwnedNumberList();
+    mocks.beginProviderCreateIntent.mockRejectedValue(
+      new Error("unresolved provider attempt")
+    );
+
+    await expect(purchaseNumber(PHONE_NUMBER, BUSINESS_ID)).rejects.toThrow(
+      "unresolved provider attempt"
+    );
+
+    expect(mocks.listNumberOrders).not.toHaveBeenCalled();
+    expectNoRetirement();
+    expect(mocks.createNumberOrder).not.toHaveBeenCalled();
+  });
+
+  it("checks the number the earlier attempt asked for, not the one requested now", async () => {
+    const earlierNumber = "+15745550999";
+    setUnresolvedAttempt({
+      rawPayload: { phoneNumber: earlierNumber, version: 1 },
+    });
+    mocks.listPhoneNumbers
+      .mockResolvedValueOnce(phoneNumberList([]))
+      .mockResolvedValueOnce(phoneNumberList([ownedNumber()]));
+
+    await purchaseNumber(PHONE_NUMBER, BUSINESS_ID);
+
+    expect(mocks.listPhoneNumbers.mock.calls[0][0]).toEqual({
+      filter: { phone_number: "15745550999", customer_reference: BUSINESS_ID },
+    });
+    expectRetirementAllowed();
+  });
+
+  it.each([
+    ["an unreadable start time", { createdAt: "not-a-date" }],
+    ["a missing start time", { createdAt: null }],
+    ["no recorded number", { rawPayload: { version: 1 } }],
+    ["a malformed recorded number", { rawPayload: { phoneNumber: "5745550381" } }],
+    ["a non-object payload", { rawPayload: "phoneNumber" }],
+  ])("keeps the block and asks Telnyx nothing for %s", async (_label, overrides) => {
+    setUnresolvedAttempt(overrides);
+    mocks.beginProviderCreateIntent.mockRejectedValue(
+      new Error("unresolved provider attempt")
+    );
+
+    await expect(purchaseNumber(PHONE_NUMBER, BUSINESS_ID)).rejects.toThrow(
+      "unresolved provider attempt"
+    );
+
+    expect(mocks.listPhoneNumbers).not.toHaveBeenCalled();
+    expect(mocks.listNumberOrders).not.toHaveBeenCalled();
+    expectNoRetirement();
+  });
+
+  it("never treats a failed or partial Telnyx lookup as proof", async () => {
+    setUnresolvedAttempt();
+    mocks.listNumberOrders.mockResolvedValue(
+      numberOrderList(
+        [
+          {
+            status: "failure",
+            created_at: "2026-12-01T12:00:01.000Z",
+            customer_reference: BUSINESS_ID,
+          },
+        ],
+        { throwAfter: 1 }
+      )
+    );
+
+    await expect(purchaseNumber(PHONE_NUMBER, BUSINESS_ID)).rejects.toThrow(
+      "later Telnyx order page failed"
+    );
+
+    expect(mocks.beginProviderCreateIntent).not.toHaveBeenCalled();
+    expect(mocks.createNumberOrder).not.toHaveBeenCalled();
+  });
+
+  it("orders nothing when the earlier attempt cannot be read", async () => {
+    mocks.readUnresolvedProviderCreateIntent.mockRejectedValue(
+      new Error("database unavailable")
+    );
+
+    await expect(purchaseNumber(PHONE_NUMBER, BUSINESS_ID)).rejects.toThrow(
+      "database unavailable"
+    );
+
+    expect(mocks.beginProviderCreateIntent).not.toHaveBeenCalled();
+    expect(mocks.createNumberOrder).not.toHaveBeenCalled();
+  });
+});
+
+describe("a number order Telnyx refuses", () => {
+  const INTENT_ID = "c0000000-0000-4000-8000-000000000381";
+
+  it("hands every other refusal to the release check and rethrows the original error", async () => {
+    const refusal = {
+      status: 403,
+      error: { errors: [{ code: "20100", detail: "Insufficient funds" }] },
+    };
+    mocks.createNumberOrder.mockRejectedValue(refusal);
+    mocks.releaseProviderCreateIntentIfRejected.mockResolvedValue(true);
+
+    await expect(purchaseNumber(PHONE_NUMBER, BUSINESS_ID)).rejects.toBe(refusal);
+
+    expect(mocks.releaseProviderCreateIntentIfRejected).toHaveBeenCalledOnce();
+    expect(mocks.releaseProviderCreateIntentIfRejected).toHaveBeenCalledWith({
+      businessId: BUSINESS_ID,
+      spec: {
+        eventType: "phone_number_order_create_intent",
+        resourceType: "phone_number",
+      },
+      intentId: INTENT_ID,
+      providerError: refusal,
+    });
+    expect(mocks.resolveProviderCreateIntent).not.toHaveBeenCalled();
+    expect(mocks.listPhoneNumbers).not.toHaveBeenCalled();
+  });
+
+  it("offers a timeout to the same check, which alone decides to keep the block", async () => {
+    const timeout = new Error("provider timeout");
+    mocks.createNumberOrder.mockRejectedValue(timeout);
+
+    await expect(purchaseNumber(PHONE_NUMBER, BUSINESS_ID)).rejects.toBe(timeout);
+
+    expect(mocks.releaseProviderCreateIntentIfRejected).toHaveBeenCalledWith(
+      expect.objectContaining({ intentId: INTENT_ID, providerError: timeout })
+    );
+    expect(mocks.resolveProviderCreateIntent).not.toHaveBeenCalled();
+  });
+
+  it("does not run the release check for the proven number-unavailable refusal", async () => {
+    mocks.createNumberOrder.mockRejectedValue({
+      status: 422,
+      error: {
+        errors: [
+          {
+            code: "10027",
+            detail: `We don't recognize the number(s) ['${PHONE_NUMBER}']. Did you first search for the number(s)?`,
+            source: { pointer: "/" },
+          },
+        ],
+      },
+    });
+
+    await expect(
+      purchaseNumber(PHONE_NUMBER, BUSINESS_ID)
+    ).rejects.toBeInstanceOf(NumberUnavailableError);
+
+    expect(mocks.releaseProviderCreateIntentIfRejected).not.toHaveBeenCalled();
   });
 });
 

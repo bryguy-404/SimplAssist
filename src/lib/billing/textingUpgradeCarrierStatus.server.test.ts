@@ -101,4 +101,30 @@ describe("explicit texting upgrade carrier reconciliation", () => {
     expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ brand_status: "rejected", onboarding_registration_status: "failed" }));
     expect(mocks.campaign).not.toHaveBeenCalled();
   });
+
+  it("saves the carrier's reason for a rejected campaign, never the customer's own description", async () => {
+    mocks.campaign.mockResolvedValue({
+      campaignId: "campaign-a", brandId: "brand-a", campaignStatus: "MNO_REJECTED",
+      description: "We text appointment reminders to our own customers.",
+      failureReasons: "Opt-in flow is not verifiable",
+    });
+    await refreshTextingUpgradeCarrierStatus("business-a");
+    expect(mocks.transition).toHaveBeenCalledWith(expect.objectContaining({
+      newStatus: "rejected", rejectionReason: "Opt-in flow is not verifiable",
+    }));
+    expect(mocks.audit).toHaveBeenLastCalledWith(expect.objectContaining({
+      status: "rejected", rejectionReason: "Opt-in flow is not verifiable",
+    }));
+  });
+
+  it("saves no reason when a rejected campaign carries only its own description", async () => {
+    mocks.campaign.mockResolvedValue({
+      campaignId: "campaign-a", brandId: "brand-a", campaignStatus: "MNO_REJECTED",
+      description: "We text appointment reminders to our own customers.",
+    });
+    await refreshTextingUpgradeCarrierStatus("business-a");
+    expect(mocks.transition).toHaveBeenCalledWith(expect.objectContaining({
+      newStatus: "rejected", rejectionReason: null,
+    }));
+  });
 });

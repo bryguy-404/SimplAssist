@@ -224,15 +224,24 @@ describe("AdminPage account lifecycle and health rendering", () => {
     expect(html).toContain(">Operations overview</h1>");
     expect(html).not.toContain(">Admin</h1>");
     expect(html).not.toContain("Admin workspace");
-    expect(html).toMatch(/A2P review queue<\/p><p[^>]*>1<\/p>/);
-    expect(html).toMatch(/High usage accounts<\/p><p[^>]*>1<\/p>/);
-    expect(html).toMatch(/Visible accounts<\/p><p[^>]*>3<\/p>/);
+    expect(html).toMatch(/Waiting for your review<\/p><p[^>]*>1<\/p>/);
+    expect(html).toMatch(/Setup needs attention<\/p><p[^>]*>0<\/p>/);
+    expect(html).toMatch(/Past due<\/p><p[^>]*>0<\/p>/);
+    expect(html).toMatch(/Over 80% of texts used<\/p><p[^>]*>1<\/p>/);
+    for (const removedTile of [
+      "A2P review queue",
+      "High usage accounts",
+      "Visible accounts",
+    ]) {
+      expect(html).not.toContain(removedTile);
+    }
     expect(html).toContain("Find accounts");
-    expect(html).toContain("3</span> visible accounts");
+    // The total moved from a tile to the count beside the filters.
+    expect(html).toContain("3</span> accounts");
     expect(html).toContain("Deletion scheduled");
-    expect(html).toContain("Lifecycle: pending deletion");
-    expect(html).toContain("Terminally cleaned");
-    expect(html).toContain("Read-only retained tombstone");
+    expect(html).toContain(">Pending deletion</span>");
+    expect(html).toContain(">Deleted</span>");
+    expect(html).toContain("Deleted. Kept as a read-only record.");
     expect(html.match(/aria-label="Account health"/g)).toHaveLength(3);
     expect(html).toContain(`href="/admin/${SCHEDULED_ID}"`);
     expect(html).toContain(`href="/admin/${TERMINAL_ID}"`);
@@ -271,17 +280,73 @@ describe("AdminPage account lifecycle and health rendering", () => {
     expect(html).toContain("AI replies paused");
     expect(html).not.toContain("Texting paused");
     expect(html).not.toContain("Bookings paused");
-    expect(html.indexOf("Lifecycle: live")).toBeLessThan(
+    expect(html).toContain(">Live</span>");
+    expect(html.indexOf(">Live</span>")).toBeLessThan(
       html.indexOf("Account suspended"),
     );
+  });
+
+  it("counts only active accounts that still need a decision, a setup fix, or a payment in the tiles", async () => {
+    const pastDueBilling: AdminAccountHealth["billing"] = {
+      mode: "stripe",
+      subscriptionPresent: true,
+      plan: "sms_only",
+      status: "past_due",
+      source: "subscription",
+      state: "past_due",
+      pastDue: true,
+      cancelAtPeriodEnd: false,
+    };
+    const failedSetup: AdminAccountHealth["failedSetup"] = {
+      failed: true,
+      reasons: [{ code: "brand_rejected", label: "Brand rejected" }],
+    };
+    mocks.loadHealthList.mockResolvedValue([
+      record({
+        business: business(ACTIVE_ID, "Blocked Dental", {
+          a2p_risk_review_status: "blocked",
+        }),
+        health: health(ACTIVE_ID, "live", {
+          billing: pastDueBilling,
+          failedSetup,
+        }),
+      }),
+      record({
+        business: business(
+          "10000000-0000-4000-a045-000000000004",
+          "Approved Dental",
+          { a2p_risk_review_status: "admin_approved" },
+        ),
+      }),
+      record({
+        business: business(SCHEDULED_ID, "Scheduled Dental", {
+          deleted_at: "2026-08-04T12:00:00.000Z",
+          deletion_scheduled_for: "2026-10-03T12:00:00.000Z",
+        }),
+        health: health(SCHEDULED_ID, "pending_deletion", {
+          billing: pastDueBilling,
+          failedSetup,
+        }),
+      }),
+    ]);
+
+    const html = renderToStaticMarkup(await AdminPage({}));
+
+    expect(html).toMatch(/Waiting for your review<\/p><p[^>]*>1<\/p>/);
+    expect(html).toMatch(/Setup needs attention<\/p><p[^>]*>1<\/p>/);
+    expect(html).toMatch(/Past due<\/p><p[^>]*>1<\/p>/);
+    expect(html).toMatch(/Over 80% of texts used<\/p><p[^>]*>0<\/p>/);
   });
 });
 
 describe("AdminPage billing presentation", () => {
-  it("preserves the existing Stripe billing, usage, and margin presentation", async () => {
+  it("shows Stripe billing by plan name, texts used, and the contact line without a margin", async () => {
     mocks.loadHealthList.mockResolvedValue([
       record({
-        business: business(ACTIVE_ID, "Stripe Dental"),
+        business: business(ACTIVE_ID, "Stripe Dental", {
+          email: "owner@stripe-dental.example",
+          phone_number: "+13175550101",
+        }),
         subscription: {
           business_id: ACTIVE_ID,
           plan: "sms_only",
@@ -301,14 +366,19 @@ describe("AdminPage billing presentation", () => {
 
     const html = renderToStaticMarkup(await AdminPage({}));
 
-    expect(html).toContain("sms_only · active");
-    expect(html).toContain("100 / 500 SMS parts (20%)");
-    expect(html).toContain("Rough margin: $14.00");
+    expect(html).toContain("<p>Starter · active</p>");
+    expect(html).not.toContain("sms_only · active");
+    expect(html).toContain("100 / 500 texts used (20%)");
+    expect(html).not.toContain("SMS parts");
+    expect(html).not.toContain("Rough margin");
+    expect(html).toContain(
+      "owner@stripe-dental.example · (317) 555-0101 · Joined Aug 4, 2026",
+    );
   });
 
   it.each([
-    ["invoiced", "sms_and_chat", "Growth / SMS + Web Chat"],
-    ["comped", "full", "Pro / Full Suite"],
+    ["invoiced", "sms_and_chat", "Growth"],
+    ["comped", "full", "Pro"],
   ] as const)(
     "renders partner %s billing without a fabricated margin",
     async (billingMode, partnerPlan, planLabel) => {
@@ -341,8 +411,8 @@ describe("AdminPage billing presentation", () => {
       expect(html).toContain(
         `Alpha Dog Agency · ${planLabel} · ${billingMode}`,
       );
-      expect(html).not.toContain("no plan · no subscription");
-      expect(html).not.toContain("Rough margin:");
+      expect(html).not.toContain("No plan · no subscription");
+      expect(html).not.toContain("Rough margin");
     },
   );
 
@@ -373,8 +443,8 @@ describe("AdminPage billing presentation", () => {
     const html = renderToStaticMarkup(await AdminPage({}));
 
     expect(html).toContain("Partner billing configuration invalid");
-    expect(html).not.toContain("no plan · no subscription");
-    expect(html).not.toContain("Rough margin:");
+    expect(html).not.toContain("No plan · no subscription");
+    expect(html).not.toContain("Rough margin");
   });
 
   it("surfaces a batch health failure instead of rendering fabricated account data", async () => {

@@ -38,4 +38,12 @@ export function bookingDraftMissingFields(snapshot: BookingSnapshot): string[] {
   if (snapshot.offering.requiresCustomerAddress && !snapshot.customerAddress) missing.push('customer address');
   return missing;
 }
+/**
+ * "Book directly" only works while a calendar is connected. Without one the
+ * assistant falls back to saving a request for the owner to review, so a
+ * customer is never told someone will confirm while nothing is recorded.
+ */
+export function effectiveBookingMode<Mode extends string>(savedMode: Mode, calendarConnected: boolean): Mode | 'collect_info' {
+  return savedMode === 'schedule_direct' && !calendarConnected ? 'collect_info' : savedMode;
+}
 export function isBookingConfirmationEnabled() { return process.env.BOOKING_CONFIRMATION_V2_ENABLED === 'true'; }

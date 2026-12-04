@@ -9,6 +9,10 @@ import {
   outboundSmsOperationalBlockMessage,
   type OutboundSmsPurpose,
 } from "@/lib/messaging/outboundSmsOperational.server";
+import {
+  sendSmsAllowanceReachedEmail,
+  sendSmsAllowanceWarningEmail,
+} from "@/lib/email/ownerAlerts";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { SUBSCRIPTION_PLANS } from "@/lib/stripe/config";
 import {
@@ -169,13 +173,34 @@ export async function preflightOutboundSms(args: {
       context.source === "billing_override");
 
   if (nextUsed > included && !overageAllowed) {
-    await markHardLimitReached(period.id);
+    const firstBlockThisPeriod = await markHardLimitReached(period.id);
+    // Tell the owner once per period. Without this the assistant simply goes
+    // quiet and the only trace is a note inside each conversation. Review
+    // texts draw on their own allowance and never trigger this notice.
+    if (firstBlockThisPeriod && !reviewPurpose && included > 0) {
+      await sendSmsAllowanceReachedEmail({
+        businessId: args.businessId,
+        usedParts: used,
+        includedParts: included,
+        periodEnd: context.periodEnd,
+      });
+    }
     return blocked("usage_limit_reached", smsParts);
   }
 
   const warningThresholdReached = included > 0 && nextUsed >= included * 0.8;
   if (warningThresholdReached && !period.warning_80_sent_at) {
-    await markWarningSent(period.id);
+    const firstWarningThisPeriod = await markWarningSent(period.id);
+    // Accounts allowed to go over the allowance are never cut off, so a
+    // "you are about to be paused" warning would be wrong for them.
+    if (firstWarningThisPeriod && !reviewPurpose && !overageAllowed) {
+      await sendSmsAllowanceWarningEmail({
+        businessId: args.businessId,
+        usedParts: nextUsed,
+        includedParts: included,
+        periodEnd: context.periodEnd,
+      });
+    }
   }
 
   return {
@@ -515,20 +540,28 @@ async function recordUsageEvent(args: {
   }
 }
 
-async function markWarningSent(periodId: string): Promise<void> {
-  await supabaseAdmin
+/**
+ * Stamps the period once. Returns true only for the caller that set the
+ * stamp, so concurrent sends produce exactly one owner notice per period.
+ */
+async function markWarningSent(periodId: string): Promise<boolean> {
+  const result = await supabaseAdmin
     .from("billing_usage_periods")
     .update({ warning_80_sent_at: new Date().toISOString() })
     .eq("id", periodId)
-    .is("warning_80_sent_at", null);
+    .is("warning_80_sent_at", null)
+    .select("id");
+  return !result?.error && Array.isArray(result?.data) && result.data.length > 0;
 }
 
-async function markHardLimitReached(periodId: string): Promise<void> {
-  await supabaseAdmin
+async function markHardLimitReached(periodId: string): Promise<boolean> {
+  const result = await supabaseAdmin
     .from("billing_usage_periods")
     .update({ hard_limit_reached_at: new Date().toISOString() })
     .eq("id", periodId)
-    .is("hard_limit_reached_at", null);
+    .is("hard_limit_reached_at", null)
+    .select("id");
+  return !result?.error && Array.isArray(result?.data) && result.data.length > 0;
 }
 
 function currentUtcMonthPeriod(): { start: string; end: string } {

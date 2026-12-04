@@ -1,4 +1,4 @@
-import { isBookingConfirmationEnabled } from '@/lib/booking/draft';
+import { effectiveBookingMode, isBookingConfirmationEnabled } from '@/lib/booking/draft';
 import { bookingConfirmationTools, bookingAvailabilityTool, BOOKING_CONFIRMATION_INSTRUCTIONS } from '@/lib/booking/tools';
 import { getBookingModelContext } from '@/lib/booking/modelContext.server';
 import { prepareBookingDraft, confirmBookingDraft, acknowledgeBookingSummary, recoverBookingChatSummary, BookingInputError } from '@/lib/booking/drafts.server';
@@ -1461,6 +1461,17 @@ export async function processIncomingMessageDetailed(
     };
 
     const bookingV2 = isBookingConfirmationEnabled() && !isSignupGoal && effectiveAiSettings.booking_enabled && canBookDirectly;
+    // "Book directly" with no connected calendar (revoked or expired access)
+    // used to leave the model with no booking tool while telling customers
+    // someone would confirm. Fall back to the reviewed-request flow so the
+    // appointment request is actually saved for the owner. The draft builder
+    // applies the same rule when the request is prepared.
+    if (bookingV2) {
+      effectiveAiSettings.booking_mode = effectiveBookingMode(
+        effectiveAiSettings.booking_mode,
+        hasCalendar,
+      );
+    }
     if (bookingV2 && channel === 'web_chat') await recoverBookingChatSummary(businessId, conversation.id);
     const bookingContext = bookingV2 ? await getBookingModelContext(businessId, conversation.id) : null;
     let bookingReview: { draftId: string; revision: number; summary: string } | undefined;

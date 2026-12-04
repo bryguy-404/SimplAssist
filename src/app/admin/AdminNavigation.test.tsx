@@ -52,11 +52,11 @@ describe("AdminNavigation", () => {
     expect(html).toContain("md:flex");
     expect(html).toContain('aria-label="Admin sections"');
     expect(links.map(({ label }) => label)).toEqual([
-      "Clients",
-      "Metrics",
-      "Voice pilot",
-      "Partners",
       "Tickets",
+      "Metrics",
+      "Partners",
+      "Partner clients",
+      "Voice pilot",
       "Waitlist",
       "Gift codes",
     ]);
@@ -82,9 +82,9 @@ describe("AdminNavigation", () => {
   });
 
   it.each([
-    ["/admin/clients", "Clients"],
-    ["/admin/clients/new", "Clients"],
-    ["/admin/clients/provisioning-1", "Clients"],
+    ["/admin/clients", "Partner clients"],
+    ["/admin/clients/new", "Partner clients"],
+    ["/admin/clients/provisioning-1", "Partner clients"],
     ["/admin/metrics", "Metrics"],
     ["/admin/metrics/settings", "Metrics"],
     ["/admin/metrics/business-1", "Metrics"],

@@ -262,6 +262,31 @@ describe("calendar provider operation database boundary", () => {
     ).resolves.toBeNull();
   });
 
+  it("treats an all-null row as an empty queue, the way the database reports no match", async () => {
+    const emptyRow = Object.fromEntries(
+      Object.keys(operation({})).map((key) => [key, null])
+    );
+    mocks.rpc.mockResolvedValue({ data: emptyRow, error: null });
+
+    await expect(
+      claimNextCalendarProviderOperationReconciliation()
+    ).resolves.toBeNull();
+  });
+
+  it("still rejects a partly filled row instead of calling the queue empty", async () => {
+    const emptyRow = Object.fromEntries(
+      Object.keys(operation({})).map((key) => [key, null])
+    );
+    mocks.rpc.mockResolvedValue({
+      data: { ...emptyRow, status: "holding" },
+      error: null,
+    });
+
+    await expect(
+      claimNextCalendarProviderOperationReconciliation()
+    ).rejects.toThrow();
+  });
+
   it("requires the atomic reconciliation lease in the decoded response", async () => {
     mocks.rpc.mockImplementation(async (_name, args) => ({
       data: operation({

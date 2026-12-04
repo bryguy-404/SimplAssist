@@ -50,6 +50,8 @@ export interface AdminAccountHealthRecord {
     name: string;
     website_url: string | null;
     business_type: string | null;
+    email: string | null;
+    phone_number: string | null;
     a2p_risk_review_status: A2pRiskReviewStatus | null;
     a2p_risk_review_message: string | null;
     onboarding_registration_status: OnboardingRegistrationStatus | null;
@@ -458,6 +460,8 @@ function normalizeRecord(
       name: row.business_name,
       website_url: row.website_url,
       business_type: row.business_type,
+      email: row.business_email,
+      phone_number: row.active_phone_number,
       a2p_risk_review_status: row.a2p_risk_review_status,
       a2p_risk_review_message: row.a2p_risk_review_message,
       onboarding_registration_status: row.onboarding_registration_status,

@@ -65,7 +65,7 @@ export function A2pApproveForm({ businessId }: { businessId: string }) {
         disabled={saving || note.trim().length < 8 || !acknowledgeFeeRisk}
         className={`${primaryCtaCompactClass} py-2`}
       >
-        {saving ? "Approving..." : "Approve current hash"}
+        {saving ? "Approving..." : "Approve for texting"}
       </button>
     </form>
   );

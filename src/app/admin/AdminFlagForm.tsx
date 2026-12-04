@@ -18,12 +18,59 @@ interface AdminFlagFormProps {
   };
 }
 
-const PARTNER_MANAGED_FLAG_KEYS = new Set<keyof AdminFlagFormProps["initial"]>([
+const FREE_ACCESS_FLAG_KEYS = [
   "billing_pilot",
   "billing_comped",
   "billing_exempt",
-  "sms_overage_opt_in",
-]);
+] as const;
+
+type FlagValues = AdminFlagFormProps["initial"];
+
+/**
+ * Pilot, Comped and Billing exempt each give the account the Full plan with
+ * no monthly text limit and no charge, and turning the last one off removes
+ * that access at once. Returns the plain-language warning to confirm before
+ * saving such a change, or null when the save does not change free access.
+ */
+export function describeFreeAccessChange(
+  before: FlagValues,
+  after: FlagValues,
+): string | null {
+  const hadFreeAccess = FREE_ACCESS_FLAG_KEYS.some((key) => before[key]);
+  const hasFreeAccess = FREE_ACCESS_FLAG_KEYS.some((key) => after[key]);
+  if (!hadFreeAccess && hasFreeAccess) {
+    return (
+      "This gives the account the Pro plan for free, with no monthly text limit.\n\n" +
+      "It does not stop Stripe from charging a customer who already has a paid subscription. " +
+      "Cancel that subscription in Stripe if they should not be billed.\n\n" +
+      "Save this change?"
+    );
+  }
+  if (hadFreeAccess && !hasFreeAccess) {
+    return (
+      "This removes the account's free access.\n\n" +
+      "Unless it has an active paid subscription, its texting, chat and voice stop working right away.\n\n" +
+      "Save this change?"
+    );
+  }
+  if (!before.sms_overage_opt_in && after.sms_overage_opt_in) {
+    return (
+      "This lets the account keep texting past its monthly allowance.\n\n" +
+      "Extra texts are not billed automatically yet, so they are free to the customer.\n\n" +
+      "Save this change?"
+    );
+  }
+  return null;
+}
+
+function describeFreeAccessKind(flags: FlagValues): string | null {
+  const kinds = [
+    flags.billing_pilot ? "pilot" : null,
+    flags.billing_comped ? "comped" : null,
+    flags.billing_exempt ? "billing exempt" : null,
+  ].filter((kind): kind is string => kind !== null);
+  return kinds.length > 0 ? kinds.join(" and ") : null;
+}
 
 export function AdminFlagForm({
   businessId,
@@ -37,6 +84,8 @@ export function AdminFlagForm({
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const warning = describeFreeAccessChange(initial, flags);
+    if (warning && !window.confirm(warning)) return;
     setSaving(true);
     setError(null);
 
@@ -64,48 +113,106 @@ export function AdminFlagForm({
     router.refresh();
   }
 
+  const partnerManaged = billingMode !== "stripe";
+  const freeAccess = FREE_ACCESS_FLAG_KEYS.some((key) => flags[key]);
+  const freeAccessKind = describeFreeAccessKind(flags);
+
+  function setFreeAccess(enabled: boolean) {
+    setFlags((current) => {
+      // Turning it off clears all three stored flags, because any one of
+      // them alone still grants free access.
+      if (!enabled) {
+        return {
+          ...current,
+          billing_pilot: false,
+          billing_comped: false,
+          billing_exempt: false,
+        };
+      }
+      // Turning it back on restores whatever was saved; a new grant is
+      // recorded as comped.
+      const hadFreeAccess = FREE_ACCESS_FLAG_KEYS.some((key) => initial[key]);
+      return hadFreeAccess
+        ? {
+            ...current,
+            billing_pilot: initial.billing_pilot,
+            billing_comped: initial.billing_comped,
+            billing_exempt: initial.billing_exempt,
+          }
+        : { ...current, billing_comped: true };
+    });
+  }
+
+  const checkboxClass =
+    "mt-0.5 h-4 w-4 rounded accent-[#ea580c] dark:accent-[#ff914d]";
+  const hintClass = "block text-xs text-stone-500 dark:text-[#bdbdbf]";
+  const disabledClass = partnerManaged ? "text-stone-400 dark:text-[#666]" : "";
+
   return (
     <form onSubmit={handleSubmit} className="space-y-3">
-      <div className="grid gap-2 sm:grid-cols-2">
-        {(
-          [
-            ["billing_pilot", "Pilot"],
-            ["billing_comped", "Comped"],
-            ["billing_exempt", "Billing exempt"],
-            ["telnyx_submission_disabled", "No Telnyx submit"],
-            ["sms_overage_opt_in", "Overage opt-in"],
-          ] as const
-        ).map(([key, label]) => (
-          <label
-            key={key}
-            className={`flex items-center gap-2 text-sm ${
-              PARTNER_MANAGED_FLAG_KEYS.has(key) && billingMode !== "stripe"
-                ? "text-stone-400 dark:text-[#666]"
-                : ""
-            }`}
-          >
-            <input
-              type="checkbox"
-              checked={flags[key]}
-              disabled={
-                PARTNER_MANAGED_FLAG_KEYS.has(key) && billingMode !== "stripe"
-              }
-              onChange={(event) =>
-                setFlags((current) => ({
-                  ...current,
-                  [key]: event.target.checked,
-                }))
-              }
-              className="h-4 w-4 rounded accent-[#ea580c] dark:accent-[#ff914d]"
-            />
-            {label}
-          </label>
-        ))}
+      <div className="space-y-3">
+        <label className={`flex items-start gap-2 text-sm ${disabledClass}`}>
+          <input
+            type="checkbox"
+            checked={freeAccess}
+            disabled={partnerManaged}
+            onChange={(event) => setFreeAccess(event.target.checked)}
+            className={checkboxClass}
+          />
+          <span>
+            Free account
+            <span className={hintClass}>
+              Pro plan at no charge, with no monthly text limit.
+              {freeAccessKind ? ` Recorded as ${freeAccessKind}.` : ""} This
+              does not cancel a Stripe subscription the customer already pays
+              for.
+            </span>
+          </span>
+        </label>
+        <label className={`flex items-start gap-2 text-sm ${disabledClass}`}>
+          <input
+            type="checkbox"
+            checked={flags.sms_overage_opt_in}
+            disabled={partnerManaged}
+            onChange={(event) =>
+              setFlags((current) => ({
+                ...current,
+                sms_overage_opt_in: event.target.checked,
+              }))
+            }
+            className={checkboxClass}
+          />
+          <span>
+            Allow texts past the monthly limit
+            <span className={hintClass}>
+              Extra texts are not billed yet, so they are free to the customer.
+            </span>
+          </span>
+        </label>
+        <label className="flex items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={flags.telnyx_submission_disabled}
+            onChange={(event) =>
+              setFlags((current) => ({
+                ...current,
+                telnyx_submission_disabled: event.target.checked,
+              }))
+            }
+            className={checkboxClass}
+          />
+          <span>
+            Hold carrier registration
+            <span className={hintClass}>
+              Nothing is sent to the carrier for this account while this is on.
+            </span>
+          </span>
+        </label>
       </div>
-      {billingMode !== "stripe" && (
+      {partnerManaged && (
         <p className="text-xs text-stone-500 dark:text-[#bdbdbf]">
-          Partner billing owns Pilot, Comped, Billing exempt, and Overage
-          opt-in. Its selected plan controls entitlements and the SMS allowance.
+          This account is billed through a partner, so its partner plan decides
+          what it gets. Free account and the text limit are set there.
         </p>
       )}
       <textarea
@@ -125,7 +232,7 @@ export function AdminFlagForm({
         disabled={saving}
         className={`${primaryCtaCompactClass} py-2`}
       >
-        {saving ? "Saving..." : "Save flags"}
+        {saving ? "Saving..." : "Save"}
       </button>
     </form>
   );

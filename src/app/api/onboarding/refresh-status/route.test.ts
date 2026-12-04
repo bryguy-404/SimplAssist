@@ -51,7 +51,13 @@ vi.mock(
   })
 );
 
-vi.mock("@/lib/messaging/registration/statusMapper", () => ({
+vi.mock("@/lib/messaging/registration/statusMapper", async (importOriginal) => ({
+  // The rejection-reason extractor is exercised for real by the tests below.
+  extractRetrievedCampaignRejectionReason: (
+    await importOriginal<
+      typeof import("@/lib/messaging/registration/statusMapper")
+    >()
+  ).extractRetrievedCampaignRejectionReason,
   mapCampaignStatus: mocks.mapCampaignStatus,
 }));
 

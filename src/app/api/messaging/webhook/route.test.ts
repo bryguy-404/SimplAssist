@@ -1132,6 +1132,54 @@ describe("POST /api/messaging/webhook", () => {
     );
   });
 
+  it("saves a photo-only text with a visible marker instead of a blank message", async () => {
+    mocks.unwrap.mockResolvedValue(
+      inboundEvent({ text: "", media: [{ content_type: "image/jpeg" }] }),
+    );
+
+    const response = await messagingWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.addInboundMessageOnce).toHaveBeenCalledWith(
+      ACTIVE_CONVERSATION.id,
+      BUSINESS_ID,
+      "[Photo or attachment]",
+      "sms",
+      "telnyx:message.received:evt_inbound_1",
+    );
+  });
+
+  it("keeps the customer's caption when a photo arrives with text", async () => {
+    mocks.unwrap.mockResolvedValue(
+      inboundEvent({
+        text: "Here is the leak under my sink",
+        media: [{ content_type: "image/jpeg" }],
+      }),
+    );
+
+    await messagingWebhook(request());
+
+    expect(mocks.addInboundMessageOnce).toHaveBeenCalledWith(
+      ACTIVE_CONVERSATION.id,
+      BUSINESS_ID,
+      "Here is the leak under my sink",
+      "sms",
+      "telnyx:message.received:evt_inbound_1",
+    );
+  });
+
+  it("records a blank text with no attachment without asking the AI to answer it", async () => {
+    mocks.unwrap.mockResolvedValue(inboundEvent({ text: "   ", media: [] }));
+
+    const response = await messagingWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.recordInboundMessagingUsage).toHaveBeenCalledOnce();
+    expect(mocks.addInboundMessageOnce).toHaveBeenCalledOnce();
+    expect(mocks.processIncomingMessageDetailed).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
   it("records manual MMS without sending the canned fallback", async () => {
     mocks.unwrap.mockResolvedValue(
       inboundEvent({ text: "", media: [{ content_type: "image/jpeg" }] }),

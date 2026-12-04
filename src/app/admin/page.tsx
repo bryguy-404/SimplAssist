@@ -19,6 +19,8 @@ import { AdminAccountRow } from "./AdminAccountRow";
 export const dynamic = "force-dynamic";
 
 const ACCOUNTS_PER_PAGE = 10;
+// The most accounts one load returns (see list_admin_business_health_v2).
+const ADMIN_ACCOUNT_LIST_CAP = 2000;
 
 export default async function AdminPage(
   {
@@ -46,10 +48,18 @@ export default async function AdminPage(
         deletionScheduledFor: business.deletion_scheduled_for,
       }) === "active",
   );
+  // Only accounts still waiting on a decision. Counting ones already approved
+  // meant the queue never went back down after they were handled.
   const reviewQueue = activeRecords.filter(({ business }) =>
-    ["pending_review", "blocked", "admin_approved"].includes(
+    ["pending_review", "blocked"].includes(
       business.a2p_risk_review_status ?? "",
     ),
+  );
+  const pastDue = activeRecords.filter(
+    ({ health }) => health?.billing.pastDue === true,
+  );
+  const setupFailed = activeRecords.filter(
+    ({ health }) => health?.failedSetup.failed === true,
   );
   const highUsage = activeRecords.filter(({ usage }) => {
     if (!usage || usage.included_sms_parts <= 0) return false;
@@ -67,20 +77,22 @@ export default async function AdminPage(
           Operations overview
         </h1>
         <p className={`mt-1.5 max-w-2xl text-sm leading-6 ${bodyFaint}`}>
-          A2P review queue, billing flags, usage, and high-usage visibility.
+          What needs you today, then every account.
         </p>
       </section>
 
-      <section className="grid gap-4 md:grid-cols-3">
-        <Metric label="A2P review queue" value={reviewQueue.length} />
-        <Metric label="High usage accounts" value={highUsage.length} />
-        <Metric label="Visible accounts" value={records.length} />
+      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Metric label="Waiting for your review" value={reviewQueue.length} />
+        <Metric label="Setup needs attention" value={setupFailed.length} />
+        <Metric label="Past due" value={pastDue.length} />
+        <Metric label="Over 80% of texts used" value={highUsage.length} />
       </section>
 
       <AdminAccountFilters
         filters={filters}
         partners={partnerOptions}
         visibleCount={records.length}
+        listIsCapped={records.length >= ADMIN_ACCOUNT_LIST_CAP}
       />
 
       <section className="space-y-3">

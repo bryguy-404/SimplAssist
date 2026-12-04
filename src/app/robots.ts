@@ -21,6 +21,7 @@ export default function robots(): MetadataRoute.Robots {
         "/conversations",
         "/knowledge-gaps",
         "/settings",
+        "/voicemails",
         "/widget$",
         "/widget/preview",
         "/waitlist/",

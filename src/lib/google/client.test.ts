@@ -8,9 +8,13 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(),
   eq: vi.fn(),
   maybeSingle: vi.fn(),
+  sendCalendarDisconnectedEmail: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
+vi.mock("@/lib/email/ownerAlerts", () => ({
+  sendCalendarDisconnectedEmail: mocks.sendCalendarDisconnectedEmail,
+}));
 vi.mock("@/lib/supabase/admin", () => ({
   supabaseAdmin: { from: mocks.from, rpc: mocks.rpc },
 }));
@@ -28,6 +32,7 @@ const STATE = Buffer.alloc(32, 0x4a).toString("base64url");
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.sendCalendarDisconnectedEmail.mockResolvedValue(true);
   vi.stubEnv("NEXT_PUBLIC_APP_URL", CANONICAL_ORIGIN);
   vi.stubEnv("GOOGLE_REDIRECT_URI", CALLBACK);
   vi.stubEnv("GOOGLE_CLIENT_ID", "google-client-id");
@@ -192,6 +197,7 @@ describe("bounded Google credential loading", () => {
       getAuthenticatedClient("00000000-0000-4000-8000-000000000001"),
     ).rejects.toThrow("Google Calendar credential refresh is unavailable");
     expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.sendCalendarDisconnectedEmail).not.toHaveBeenCalled();
   });
 
   it("conditionally removes only the unchanged token on invalid_grant", async () => {
@@ -215,6 +221,28 @@ describe("bounded Google credential loading", () => {
           "00000000-0000-4000-8000-000000000099",
       },
     );
+    expect(mocks.sendCalendarDisconnectedEmail).toHaveBeenCalledOnce();
+    expect(mocks.sendCalendarDisconnectedEmail).toHaveBeenCalledWith({
+      businessId: "00000000-0000-4000-8000-000000000001",
+    });
+  });
+
+  it("does not notify the owner when another request already removed the credential", async () => {
+    mocks.maybeSingle
+      .mockResolvedValueOnce({
+        data: token(new Date(Date.now() + 60_000).toISOString()),
+        error: null,
+      })
+      .mockResolvedValueOnce({ data: null, error: null });
+    vi.spyOn(OAuth2Client.prototype, "refreshAccessToken").mockRejectedValue({
+      response: { status: 400, data: { error: "invalid_grant" } },
+    });
+    mocks.rpc.mockResolvedValueOnce({ data: false, error: null });
+
+    await expect(
+      getAuthenticatedClient("00000000-0000-4000-8000-000000000001"),
+    ).resolves.toBeNull();
+    expect(mocks.sendCalendarDisconnectedEmail).not.toHaveBeenCalled();
   });
 
   it("discards stale refreshed credentials and reloads an OAuth replacement after CAS loss", async () => {

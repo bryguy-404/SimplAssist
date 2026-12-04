@@ -1,3 +1,4 @@
+import { adminPlanName } from "@/lib/admin/planName";
 import type { AdminAccountHealth } from "@/lib/admin/accountHealth";
 import {
   bodyFaint,
@@ -48,49 +49,6 @@ export function AdminAccountHealthCard({
       ) : null}
 
       <div className="mt-5 grid gap-4 lg:grid-cols-2">
-        <HealthSection title="Operations">
-          <HealthRow
-            label="Account operations"
-            value={
-              health.operations.state === "suspended"
-                ? "Suspended"
-                : "Active"
-            }
-          />
-          <HealthRow
-            label="Suspended at"
-            value={formatTimestamp(health.operations.suspendedAt)}
-          />
-          <HealthRow
-            label="AI replies"
-            value={serviceStateLabel(
-              health.operations.services.aiReplies.state,
-            )}
-          />
-          <HealthRow
-            label="AI replies paused at"
-            value={formatTimestamp(
-              health.operations.services.aiReplies.pausedAt,
-            )}
-          />
-          <HealthRow
-            label="Texting"
-            value={serviceStateLabel(health.operations.services.texting.state)}
-          />
-          <HealthRow
-            label="Texting paused at"
-            value={formatTimestamp(health.operations.services.texting.pausedAt)}
-          />
-          <HealthRow
-            label="Bookings"
-            value={serviceStateLabel(health.operations.services.bookings.state)}
-          />
-          <HealthRow
-            label="Bookings paused at"
-            value={formatTimestamp(health.operations.services.bookings.pausedAt)}
-          />
-        </HealthSection>
-
         <HealthSection title="Lifecycle and activity">
           <HealthRow label="Lifecycle" value={lifecycleLabel(health)} />
           {health.lifecycle.state === "onboarding" ? (
@@ -115,7 +73,7 @@ export function AdminAccountHealthCard({
           <HealthRow label="Mode" value={humanize(health.billing.mode)} />
           <HealthRow
             label="Plan"
-            value={health.billing.plan ? humanize(health.billing.plan) : "Unknown"}
+            value={health.billing.plan ? adminPlanName(health.billing.plan) : "Unknown"}
           />
           <HealthRow
             label="Status"
@@ -140,12 +98,12 @@ export function AdminAccountHealthCard({
           />
         </HealthSection>
 
-        <HealthSection title="Phone and A2P registration">
+        <HealthSection title="Texting setup">
           <HealthRow
             label="Active phones"
             value={String(health.phone.activeCount)}
           />
-          <HealthRow label="SMS readiness" value={phoneLabel(health)} />
+          <HealthRow label="Texting status" value={phoneLabel(health)} />
           <HealthRow
             label="Assignment"
             value={
@@ -253,10 +211,6 @@ function bookingLabel(health: AdminAccountHealth): string {
   return health.booking.state === "not_configured"
     ? "Not configured"
     : "Disabled";
-}
-
-function serviceStateLabel(state: "active" | "paused"): string {
-  return state === "paused" ? "Paused" : "Active";
 }
 
 function humanize(value: string): string {

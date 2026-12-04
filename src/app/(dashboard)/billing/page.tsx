@@ -17,6 +17,7 @@ import { getRequestBrand } from "@/lib/branding/requestBrand.server";
 import { secondaryCtaClass } from "@/lib/glass";
 import { getDashboardBusinessContext, getDashboardPageEntitlements } from "@/lib/dashboard/context";
 import { requireWorkspacePageAccess } from "@/lib/customer/workspaceRouteResponse.server";
+import { supportHref } from "@/lib/support/constants";
 import {
   partnerManagedBillingMessage,
   resolveAssignedPartnerName,
@@ -126,6 +127,10 @@ export default async function BillingPage({ searchParams }: BillingPageProps) {
   const hasActiveSubscription =
     subscription && subscription.status !== "canceled";
   const activePlan = subscription?.plan as SubscriptionPlan | undefined;
+  // An ended Chat Only plan cannot be restarted or moved to a texting plan
+  // through self-serve Checkout yet (the checkout route refuses both), so
+  // offering the plan cards here would only lead to an error.
+  const endedChatOnly = !hasActiveSubscription && activePlan === "chat_only";
   const servicePlan = entitlementResult.status === "resolved" ? entitlementResult.entitlements.plan : activePlan;
   const textingUpgradePending = entitlementResult.status === "resolved" && entitlementResult.entitlements.textingUpgradePending === true;
   // Usage rows are created on the first metered event. The latest row may
@@ -159,7 +164,9 @@ export default async function BillingPage({ searchParams }: BillingPageProps) {
       <p className="mt-2 text-stone-500 dark:text-[#bdbdbf]">
         {hasActiveSubscription
           ? "Manage your subscription"
-          : "Choose a plan to get started"}
+          : endedChatOnly
+            ? "Your plan is no longer active"
+            : "Choose a plan to get started"}
       </p>
       {suspensionBillingNotice}
       <ServiceAgreementLink />
@@ -195,6 +202,22 @@ export default async function BillingPage({ searchParams }: BillingPageProps) {
             </div>
             <BillingActions mode="portal" />
           </div>
+        </div>
+      ) : endedChatOnly ? (
+        <div className={`mt-8 p-6 ${card}`}>
+          <h2 className="text-lg font-semibold text-stone-900 dark:text-[#f5f5f5]">
+            Your Chat Only plan has ended
+          </h2>
+          <p className="mt-2 text-sm text-stone-500 dark:text-[#bdbdbf]">
+            Your setup is saved. To restart Chat Only or move to a texting
+            plan, contact support and we&apos;ll set it up for you.
+          </p>
+          <a
+            href={supportHref("billing")}
+            className={`${secondaryCtaClass} mt-4 inline-flex text-sm`}
+          >
+            Contact support
+          </a>
         </div>
       ) : (
         <div className="mt-8 grid gap-6 md:grid-cols-3">

@@ -344,14 +344,14 @@ export default async function AdminBusinessPage({
       <AdminAccountActivityTimeline {...activity} />
 
       <section className="grid gap-4 md:grid-cols-2">
-        <Card title="Pre-submission risk screen">
+        <Card title="Texting review">
           <dl className="space-y-2 text-sm">
             <Row
               label="Status"
               value={business.a2p_risk_review_status ?? "not_started"}
             />
             <Row
-              label="Hash matches current input"
+              label="Reviewed details still current"
               value={hashMatches ? "yes" : "no"}
             />
             <Row
@@ -396,7 +396,7 @@ export default async function AdminBusinessPage({
         </Card>
 
         <AdminServiceAgreementCard businessId={business.id} />
-        <Card title="Billing Flags">
+        <Card title="Free access and limits">
           {/* A router refresh preserves client component state. Remount when
               any server value changes so stale legacy flags cannot cross a
               partner-billing transition on the next flags save. */}
@@ -561,10 +561,10 @@ function TerminalBusiness({
       <BackToAdmin />
       <BusinessHeading business={business} lifecycle="terminal" />
       <section className={`${card} p-5`}>
-        <h2 className="text-lg font-semibold">Terminally cleaned account</h2>
+        <h2 className="text-lg font-semibold">Deleted account</h2>
         <AdminServiceAgreementCard businessId={business.id} />
         <p className="mt-2 text-sm text-stone-600 dark:text-[#bdbdbf]">
-          This retained tombstone is read-only. Customer identity, partner
+          This deleted account is kept as a read-only record. Customer identity, partner
           assignment, configuration, credentials, and account-linked
           provisioning state have completed terminal cleanup under the account
           lifecycle policy.

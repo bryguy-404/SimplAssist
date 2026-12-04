@@ -1,6 +1,14 @@
 import "server-only";
 
 import { supabaseAdmin } from "@/lib/supabase/admin";
+import {
+  describeProviderRejection,
+  isDefiniteProviderRejection,
+} from "./providerRejection";
+import {
+  alertBlockedProviderCreate,
+  alertRejectedProviderCreate,
+} from "./stuckIntentAlert";
 
 export type ProviderCreateIntentSpec =
   | {
@@ -20,6 +28,7 @@ interface ProviderCreateIntentRow {
   id: string;
   raw_payload?: unknown;
   status?: string;
+  created_at?: string | null;
 }
 
 /**
@@ -42,14 +51,23 @@ export async function beginProviderCreateIntent({
   businessId,
   spec,
   rawPayload,
+  abandonUnresolvedAfterMs,
 }: {
   businessId: string;
   spec: ProviderCreateIntentSpec;
   rawPayload?: Record<string, unknown>;
+  /**
+   * Pass ONLY when the caller has just completed a full provider lookup that
+   * proved no resource exists for this business. An unresolved intent at
+   * least this old then provably created nothing (its request ended long
+   * ago and the provider list is no longer stale), so it is retired and a
+   * fresh create is authorized. Without it, any unresolved intent blocks.
+   */
+  abandonUnresolvedAfterMs?: number;
 }): Promise<string> {
   const { data: existing, error: existingError } = await supabaseAdmin
     .from("telnyx_registration_events")
-    .select("id")
+    .select("id, created_at")
     .eq("business_id", businessId)
     .eq("event_type", spec.eventType)
     .eq("status", "started")
@@ -63,10 +81,30 @@ export async function beginProviderCreateIntent({
     );
   }
   if (existing) {
-    throw new ProviderCreateReconciliationRequiredError(
+    const startedAt = Date.parse(existing.created_at ?? "");
+    const clearsAt =
+      abandonUnresolvedAfterMs !== undefined && Number.isFinite(startedAt)
+        ? startedAt + abandonUnresolvedAfterMs
+        : null;
+    if (clearsAt === null || Date.now() < clearsAt) {
+      // Without this the customer sees the same generic failure on every
+      // Retry and nobody at SimplAssist ever hears about it.
+      await alertBlockedProviderCreate({
+        businessId,
+        resourceType: spec.resourceType,
+        intentId: existing.id,
+        clearsAt,
+      });
+      throw new ProviderCreateReconciliationRequiredError(
+        businessId,
+        spec.resourceType
+      );
+    }
+    await abandonUnresolvedProviderCreateIntent({
       businessId,
-      spec.resourceType
-    );
+      spec,
+      intentId: existing.id,
+    });
   }
 
   const { data: inserted, error: insertError } = await supabaseAdmin
@@ -114,6 +152,94 @@ export async function beginProviderCreateIntent({
   }
 
   return inserted.id;
+}
+
+/**
+ * Retire one aged, unresolved intent after the caller proved provider-side
+ * that it created nothing. A zero-row update means a concurrent attempt
+ * already settled it; the unique index and oldest-owner check in
+ * beginProviderCreateIntent still allow only one contender to proceed.
+ */
+async function abandonUnresolvedProviderCreateIntent({
+  businessId,
+  spec,
+  intentId,
+}: {
+  businessId: string;
+  spec: ProviderCreateIntentSpec;
+  intentId: string;
+}): Promise<void> {
+  const { error } = await supabaseAdmin
+    .from("telnyx_registration_events")
+    .update({
+      status: "abandoned",
+      rejection_reason:
+        "No matching Telnyx resource existed after the wait, so this attempt created nothing and a new attempt was allowed.",
+    })
+    .eq("id", intentId)
+    .eq("business_id", businessId)
+    .eq("event_type", spec.eventType)
+    .eq("status", "started");
+
+  if (error) {
+    throw new Error(
+      `[registration:providerCreateIntent] Could not retire stale ${spec.resourceType} create intent ${intentId} for business ${businessId}: ${error.message}`
+    );
+  }
+}
+
+/**
+ * Call from the catch around the provider POST, then rethrow the original
+ * error. When Telnyx answered with a definite refusal the create provably
+ * produced nothing, so the fence is lifted and Retry can try again. Any
+ * other failure is ambiguous and leaves the fence in place.
+ *
+ * Never throws: if the release itself cannot be saved, the fence simply
+ * stays, which is the safe direction.
+ */
+export async function releaseProviderCreateIntentIfRejected({
+  businessId,
+  spec,
+  intentId,
+  providerError,
+}: {
+  businessId: string;
+  spec: ProviderCreateIntentSpec;
+  intentId: string;
+  providerError: unknown;
+}): Promise<boolean> {
+  if (!isDefiniteProviderRejection(providerError)) return false;
+  const reason = describeProviderRejection(providerError);
+
+  try {
+    const { data: released, error } = await supabaseAdmin
+      .from("telnyx_registration_events")
+      .update({ status: "rejected", rejection_reason: reason })
+      .eq("id", intentId)
+      .eq("business_id", businessId)
+      .eq("event_type", spec.eventType)
+      .eq("status", "started")
+      .select("id")
+      .maybeSingle<ProviderCreateIntentRow>();
+
+    if (error) throw new Error(error.message);
+    if (!released) return false;
+  } catch (error) {
+    console.error(
+      `[registration:providerCreateIntent] Could not release rejected ${spec.resourceType} create intent ${intentId} for business ${businessId}`,
+      error instanceof Error ? error.message : "unknown"
+    );
+    return false;
+  }
+
+  await alertRejectedProviderCreate({
+    businessId,
+    eventType: spec.eventType,
+    resourceType: spec.resourceType,
+    intentId,
+    reason,
+  });
+  return true;
 }
 
 export async function resolveProviderCreateIntents({

@@ -63,6 +63,16 @@ import { processReviewTextConsent } from "@/lib/reviews/consent.server";
 const MMS_FALLBACK_MESSAGE =
   "I can't process images yet — please describe what you need in text and I'll help.";
 
+// A photo sent with no caption arrives with empty text. Saving it blank hides
+// the message from the owner's inbox and, worse, makes the model provider
+// reject every later request in the thread. Save a visible marker instead.
+const MEDIA_ONLY_TRANSCRIPT_TEXT = "[Photo or attachment]";
+
+function inboundTranscriptText(text: string, mediaCount: number): string {
+  if (text.trim().length > 0) return text;
+  return mediaCount > 0 ? MEDIA_ONLY_TRANSCRIPT_TEXT : text;
+}
+
 interface TelnyxMessagePayload {
   id?: string;
   from?: { phone_number?: string };
@@ -244,7 +254,7 @@ export async function POST(request: NextRequest) {
     const inboundMessage = await addInboundMessageOnce(
       conversation.id,
       businessId,
-      text,
+      inboundTranscriptText(text, mediaCount),
       "sms",
       eventKey,
     );
@@ -289,6 +299,13 @@ export async function POST(request: NextRequest) {
     if (inboundState.reviewHeld || inboundState.keyword || await isReviewTextingHandoffPaused(businessId)) {
       // Telnyx's configured profile handles STOP/START/HELP confirmations.
       // These controls must never enter AI processing or create a second reply.
+      await completeMessagingWebhookEvent(eventKey, ownedClaimToken);
+      return new NextResponse("OK", { status: 200 });
+    }
+
+    if (mediaCount === 0 && text.trim().length === 0) {
+      // A blank text with no attachment has nothing to answer, and a blank
+      // message cannot be sent to the model. The inbound record is durable.
       await completeMessagingWebhookEvent(eventKey, ownedClaimToken);
       return new NextResponse("OK", { status: 200 });
     }

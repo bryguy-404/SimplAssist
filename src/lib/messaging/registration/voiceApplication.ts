@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 import { appendRegistrationEvent, serializeError } from "./audit";
 import {
   beginProviderCreateIntent,
+  releaseProviderCreateIntentIfRejected,
   resolveProviderCreateIntents,
   type ProviderCreateIntentSpec,
 } from "./providerCreateIntent";
@@ -13,6 +14,9 @@ const VOICE_APPLICATION_CREATE_INTENT = {
   eventType: "voice_application_create_intent",
   resourceType: "voice_application",
 } as const satisfies ProviderCreateIntentSpec;
+// See messagingProfile.ts: how long an unresolved earlier create keeps Retry
+// fenced before the name lookup below is trusted to prove nothing exists.
+const UNRESOLVED_CREATE_INTENT_WAIT_MS = 15 * 60_000;
 
 function appBaseUrl(): string {
   const url = process.env.NEXT_PUBLIC_APP_URL;
@@ -190,9 +194,12 @@ export async function createVoiceApplication(businessId: string): Promise<void> 
       return;
     }
 
+    // The lookup above just proved Telnyx holds no application for this
+    // business, which is what allows an aged unresolved intent to be retired.
     const createIntentId = await beginProviderCreateIntent({
       businessId,
       spec: VOICE_APPLICATION_CREATE_INTENT,
+      abandonUnresolvedAfterMs: UNRESOLVED_CREATE_INTENT_WAIT_MS,
     });
     const concurrentlyPersistedApplicationId =
       await readCurrentVoiceApplicationId(businessId);
@@ -203,16 +210,30 @@ export async function createVoiceApplication(businessId: string): Promise<void> 
       });
       return;
     }
-    const response = await telnyx.callControlApplications.create(
-      {
-        application_name: applicationName,
-        webhook_event_url: webhookEventUrl,
-        webhook_event_failover_url: webhookEventUrl,
-      },
-      // See messagingProfile.ts: one POST per launch attempt, with provider
-      // list recovery on Retry, is safer than an unkeyed SDK auto-retry.
-      { maxRetries: 0 }
-    );
+    let response: Awaited<
+      ReturnType<typeof telnyx.callControlApplications.create>
+    >;
+    try {
+      response = await telnyx.callControlApplications.create(
+        {
+          application_name: applicationName,
+          webhook_event_url: webhookEventUrl,
+          webhook_event_failover_url: webhookEventUrl,
+        },
+        // See messagingProfile.ts: one POST per launch attempt, with provider
+        // list recovery on Retry, is safer than an unkeyed SDK auto-retry.
+        { maxRetries: 0 }
+      );
+    } catch (cause) {
+      // A definite refusal created nothing, so Retry must not stay fenced.
+      await releaseProviderCreateIntentIfRejected({
+        businessId,
+        spec: VOICE_APPLICATION_CREATE_INTENT,
+        intentId: createIntentId,
+        providerError: cause,
+      });
+      throw cause;
+    }
 
     const applicationId = response.data?.id;
     if (

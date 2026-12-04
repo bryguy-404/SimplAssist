@@ -37,6 +37,7 @@ import { isChatOnlyDirectAcquisitionEnabledForBusiness } from "@/lib/billing/cha
 import { isPlanAvailable } from "@/lib/billing/planAvailability";
 import { subscriptionPlanSchema } from "@/lib/billing/planSchema";
 import { SmsBillingError } from "@/lib/stripe/smsBilling";
+import { smsCheckoutErrorMessage } from "@/lib/stripe/smsCheckoutMessages";
 import {
   DirectCheckoutPlanClaimUnavailableError,
   PlanFamilyTransitionNotSupportedError,
@@ -641,7 +642,9 @@ export async function POST(request: NextRequest) {
         { status: 503 },
       );
     }
-    if (error instanceof SmsBillingError) return NextResponse.json({ error: error.code, code: error.code }, { status: error.httpStatus });
+    // The code stays in `code`; `error` is what the customer reads. Onboarding
+    // shows `error` as-is, so it must never be a raw internal code.
+    if (error instanceof SmsBillingError) return NextResponse.json({ error: smsCheckoutErrorMessage(error.code), code: error.code }, { status: error.httpStatus });
     console.error("Checkout failed", { error: checkoutFailureSummary(error) });
     return NextResponse.json(
       { error: "Failed to create checkout session" },

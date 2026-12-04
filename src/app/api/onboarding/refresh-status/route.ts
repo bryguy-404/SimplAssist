@@ -11,7 +11,10 @@ import {
   type CampaignStatusSnapshot,
 } from "@/lib/messaging/registration/campaignStatusTransition";
 import { ensureCampaignAssignmentForBusiness } from "@/lib/messaging/registration/phoneNumberAssignment";
-import { mapCampaignStatus } from "@/lib/messaging/registration/statusMapper";
+import {
+  extractRetrievedCampaignRejectionReason,
+  mapCampaignStatus,
+} from "@/lib/messaging/registration/statusMapper";
 import {
   hasCarrierRejection,
   REJECTION_SUPPORT_MESSAGE,
@@ -214,7 +217,7 @@ export async function POST() {
   const observedAt = new Date().toISOString();
   const rejectionReason =
     mapped.dbStatus === "rejected"
-      ? extractRemoteRejectionReason(remoteCampaign)
+      ? extractRetrievedCampaignRejectionReason(remoteCampaign)
       : null;
 
   try {
@@ -421,55 +424,6 @@ async function auditRefresh(
       outcome: rawPayload.outcome,
     });
   }
-}
-
-function extractRemoteRejectionReason(
-  remoteCampaign: unknown
-): string | null {
-  if (typeof remoteCampaign !== "object" || remoteCampaign === null) {
-    return null;
-  }
-  const payload = remoteCampaign as Record<string, unknown>;
-  const failureReasons = payload.failureReasons;
-  if (typeof failureReasons === "string" && failureReasons.trim()) {
-    return failureReasons.trim();
-  }
-  if (Array.isArray(failureReasons)) {
-    const reasons = failureReasons
-      .filter(
-        (reason): reason is string =>
-          typeof reason === "string" && reason.trim().length > 0
-      )
-      .map((reason) => reason.trim());
-    if (reasons.length > 0) return reasons.join("; ");
-  }
-
-  for (const key of [
-    "rejectionReason",
-    "rejection_reason",
-    "failureReason",
-    "failure_reason",
-    "reason",
-  ]) {
-    const reason = cleanString(payload[key]);
-    if (reason) return reason;
-  }
-
-  const errors = payload.errors;
-  if (Array.isArray(errors)) {
-    for (const error of errors) {
-      if (typeof error === "string" && error.trim()) {
-        return error.trim();
-      }
-      if (typeof error !== "object" || error === null) continue;
-      const errorPayload = error as Record<string, unknown>;
-      for (const key of ["detail", "message", "title", "description"]) {
-        const reason = cleanString(errorPayload[key]);
-        if (reason) return reason;
-      }
-    }
-  }
-  return null;
 }
 
 function cleanString(value: unknown): string | null {

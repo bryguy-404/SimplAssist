@@ -29,6 +29,7 @@ import {
 } from "./accessState";
 import { BookingReviewPanel } from "./BookingReview";
 import { VoiceCallReviewPanel } from "./VoiceCallReview";
+import { VoicemailPanel } from "@/components/voicemail/VoicemailList";
 import { VoiceTranscriptPanel } from "./VoiceTranscript";
 import { customerPhoneValue } from "@/lib/customers/domain";
 
@@ -503,6 +504,15 @@ export function MessageThread({
         {!demoMessages ? (
           <BookingReviewPanel
             key={`booking-${conversation.id}`}
+            conversationId={conversation.id}
+          />
+        ) : null}
+        {!demoMessages &&
+        (conversation.channel === "sms" ||
+          (conversation.channel === "voice" &&
+            conversation.call_kind === "phone")) ? (
+          <VoicemailPanel
+            key={`voicemail-${conversation.id}`}
             conversationId={conversation.id}
           />
         ) : null}

@@ -17,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   markProcessedOnce: vi.fn(),
   releaseProcessedEvent: vi.fn(),
   sendMissedCallSMS: vi.fn(),
+  sendVoicemailLeftEmail: vi.fn(),
+  saveVoicemailRecording: vi.fn(),
   resolveBusinessEntitlements: vi.fn(),
   resolveBusinessOperationalControls: vi.fn(),
   canUseFeature: vi.fn(),
@@ -70,6 +72,12 @@ vi.mock("@/lib/messaging/idempotency", async (importOriginal) => {
 });
 vi.mock("@/lib/messaging/missed-call", () => ({
   sendMissedCallSMS: mocks.sendMissedCallSMS,
+}));
+vi.mock("@/lib/voice/voicemail.server", () => ({
+  saveVoicemailRecording: mocks.saveVoicemailRecording,
+}));
+vi.mock("@/lib/email/ownerAlerts", () => ({
+  sendVoicemailLeftEmail: mocks.sendVoicemailLeftEmail,
 }));
 vi.mock("@/lib/billing/entitlements", () => ({
   resolveBusinessEntitlements: mocks.resolveBusinessEntitlements,
@@ -409,6 +417,8 @@ beforeEach(() => {
   mocks.markProcessedOnce.mockResolvedValue(true);
   mocks.releaseProcessedEvent.mockResolvedValue(undefined);
   mocks.sendMissedCallSMS.mockResolvedValue(undefined);
+  mocks.sendVoicemailLeftEmail.mockResolvedValue(true);
+  mocks.saveVoicemailRecording.mockResolvedValue(false);
   mocks.handleStoredVoiceEvent.mockResolvedValue(false);
   mocks.commercialRollout.mockResolvedValue(false);
   mocks.commercialConfiguration.mockResolvedValue(false);
@@ -3082,6 +3092,191 @@ describe("POST /api/messaging/voice", () => {
     expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith(
       "evt_voice_call_recording_saved"
     );
+  });
+
+  it("emails the owner after a voicemail is recorded and its follow-up succeeds", async () => {
+    mocks.unwrap.mockResolvedValue(
+      voiceEvent("call.recording.saved", {
+        client_state: RECORDING_STATE,
+        recording_started_at: "2026-12-02T15:00:00.000Z",
+        recording_ended_at: "2026-12-02T15:00:21.000Z",
+      })
+    );
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.sendVoicemailLeftEmail).toHaveBeenCalledOnce();
+    expect(mocks.sendVoicemailLeftEmail).toHaveBeenCalledWith({
+      businessId: ATTEMPT.business_id,
+      callerPhone: ATTEMPT.caller_phone,
+      durationSeconds: 21,
+      occurredAt: "2026-12-02T15:00:21.000Z",
+    });
+  });
+
+  it("keeps the voicemail for playback and tells the owner it can be played", async () => {
+    mocks.saveVoicemailRecording.mockResolvedValue(true);
+    mocks.unwrap.mockResolvedValue(
+      voiceEvent("call.recording.saved", {
+        client_state: RECORDING_STATE,
+        recording_id: "rec_voicemail_1",
+        call_session_id: "session_voicemail_1",
+        recording_urls: { mp3: "https://example.test/rec.mp3" },
+        recording_started_at: "2026-12-02T15:00:00.000Z",
+        recording_ended_at: "2026-12-02T15:00:21.000Z",
+      })
+    );
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.saveVoicemailRecording).toHaveBeenCalledOnce();
+    expect(mocks.saveVoicemailRecording).toHaveBeenCalledWith({
+      businessId: ATTEMPT.business_id,
+      callerPhone: ATTEMPT.caller_phone,
+      recordingId: "rec_voicemail_1",
+      callControlId: "cc_inbound",
+      callSessionId: "session_voicemail_1",
+      durationSeconds: 21,
+      recordedAt: "2026-12-02T15:00:21.000Z",
+    });
+    expect(mocks.sendVoicemailLeftEmail).toHaveBeenCalledWith({
+      businessId: ATTEMPT.business_id,
+      callerPhone: ATTEMPT.caller_phone,
+      durationSeconds: 21,
+      occurredAt: "2026-12-02T15:00:21.000Z",
+      recordingSaved: true,
+    });
+  });
+
+  it("keeps a voicemail whose callback is owned by the stored voice decision", async () => {
+    mocks.handleStoredVoiceEvent.mockResolvedValue(true);
+    mocks.saveVoicemailRecording.mockResolvedValue(true);
+    mocks.unwrap.mockResolvedValue(
+      voiceEvent("call.recording.saved", {
+        client_state: RECORDING_STATE,
+        recording_id: "rec_voicemail_2",
+        call_session_id: "session_voicemail_2",
+        recording_ended_at: "2026-12-02T15:00:21.000Z",
+      })
+    );
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+    expect(mocks.saveVoicemailRecording).toHaveBeenCalledWith(
+      expect.objectContaining({
+        businessId: ATTEMPT.business_id,
+        recordingId: "rec_voicemail_2",
+        callSessionId: "session_voicemail_2",
+      })
+    );
+    expect(mocks.sendVoicemailLeftEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ recordingSaved: true })
+    );
+  });
+
+  it("still acknowledges the call and emails the owner when the voicemail could not be kept", async () => {
+    mocks.saveVoicemailRecording.mockResolvedValue(false);
+    mocks.unwrap.mockResolvedValue(
+      voiceEvent("call.recording.saved", {
+        client_state: RECORDING_STATE,
+        recording_id: "rec_voicemail_1",
+        call_session_id: "session_voicemail_1",
+        recording_ended_at: "2026-12-02T15:00:21.000Z",
+      })
+    );
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.sendVoicemailLeftEmail).toHaveBeenCalledWith({
+      businessId: ATTEMPT.business_id,
+      callerPhone: ATTEMPT.caller_phone,
+      durationSeconds: null,
+      occurredAt: "2026-12-02T15:00:21.000Z",
+    });
+  });
+
+  it("does not try to keep a voicemail it could never verify for playback", async () => {
+    mocks.unwrap.mockResolvedValue(
+      voiceEvent("call.recording.saved", {
+        client_state: RECORDING_STATE,
+        recording_id: "rec_voicemail_1",
+      })
+    );
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.saveVoicemailRecording).not.toHaveBeenCalled();
+    expect(mocks.sendVoicemailLeftEmail).toHaveBeenCalledOnce();
+  });
+
+  it("does not keep a recording when the follow-up failed and the event will be retried", async () => {
+    mocks.unwrap.mockResolvedValue(
+      voiceEvent("call.recording.saved", {
+        client_state: RECORDING_STATE,
+        recording_id: "rec_voicemail_1",
+        call_session_id: "session_voicemail_1",
+      })
+    );
+    mocks.sendMissedCallSMS.mockRejectedValue(new Error("telnyx unreachable"));
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(500);
+    expect(mocks.saveVoicemailRecording).not.toHaveBeenCalled();
+  });
+
+  it("does not email the owner when the caller hung up at the tone", async () => {
+    mocks.unwrap.mockResolvedValue(
+      voiceEvent("call.recording.saved", {
+        client_state: RECORDING_STATE,
+        recording_started_at: "2026-12-02T15:00:00.000Z",
+        recording_ended_at: "2026-12-02T15:00:01.000Z",
+      })
+    );
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.sendMissedCallSMS).toHaveBeenCalled();
+    expect(mocks.sendVoicemailLeftEmail).not.toHaveBeenCalled();
+    expect(mocks.saveVoicemailRecording).not.toHaveBeenCalled();
+  });
+
+  it("does not email the owner when the voicemail follow-up failed and will be retried", async () => {
+    mocks.unwrap.mockResolvedValue(
+      voiceEvent("call.recording.saved", { client_state: RECORDING_STATE })
+    );
+    mocks.sendMissedCallSMS.mockRejectedValue(new Error("telnyx unreachable"));
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(500);
+    expect(mocks.sendVoicemailLeftEmail).not.toHaveBeenCalled();
+  });
+
+  it("does not treat the recording of an AI-answered call as a voicemail", async () => {
+    mocks.unwrap.mockResolvedValue(
+      voiceEvent("call.recording.saved", {
+        client_state: encodeState({
+          voicePilotSessionId: "session_1",
+          voicePilotPhase: "conversation",
+          callControlId: "cc_inbound",
+          businessId: ATTEMPT.business_id,
+        }),
+      })
+    );
+
+    await voiceWebhook(request());
+
+    expect(mocks.sendVoicemailLeftEmail).not.toHaveBeenCalled();
+    expect(mocks.saveVoicemailRecording).not.toHaveBeenCalled();
   });
 
   it("passes the provider session ID through the recording-error SMS path", async () => {

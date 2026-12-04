@@ -191,7 +191,9 @@ export default async function DashboardPage() {
                 Google Calendar not connected
               </p>
               <p className="text-xs text-stone-500 dark:text-[#bdbdbf] mt-0.5">
-                Connect your Google Calendar to let your AI check availability and book appointments for customers automatically.
+                {aiSettings?.booking_enabled && aiSettings.booking_mode === 'schedule_direct'
+                  ? "Your assistant can't book appointments right now. It is saving appointment requests for you to review until you reconnect."
+                  : 'Connect your Google Calendar to let your AI check availability and book appointments for customers automatically.'}
               </p>
             </div>
             <Link

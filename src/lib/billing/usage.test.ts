@@ -12,9 +12,18 @@ const mocks = vi.hoisted(() => ({
     operation: "insert" | "update";
     values: unknown;
   }>,
+  // Rows returned by a once-per-period stamp update. Empty means another
+  // send already stamped the period (or the row was already stamped).
+  stampRows: [] as Array<{ id: string }>,
+  sendSmsAllowanceWarningEmail: vi.fn(),
+  sendSmsAllowanceReachedEmail: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
+vi.mock("@/lib/email/ownerAlerts", () => ({
+  sendSmsAllowanceWarningEmail: mocks.sendSmsAllowanceWarningEmail,
+  sendSmsAllowanceReachedEmail: mocks.sendSmsAllowanceReachedEmail,
+}));
 vi.mock("@/lib/supabase/admin", () => ({
   supabaseAdmin: { from: mocks.from, rpc: mocks.rpc },
 }));
@@ -92,6 +101,9 @@ beforeEach(() => {
   mocks.results.clear();
   mocks.queuedResults.clear();
   mocks.writes.length = 0;
+  mocks.stampRows = [];
+  mocks.sendSmsAllowanceWarningEmail.mockResolvedValue(true);
+  mocks.sendSmsAllowanceReachedEmail.mockResolvedValue(true);
   mocks.results.set("businesses", {
     data: { ...defaultBusiness },
     error: null,
@@ -110,15 +122,27 @@ beforeEach(() => {
   }));
   mocks.from.mockImplementation((table: string) => {
     const chain: Record<string, ReturnType<typeof vi.fn>> = {};
-    for (const method of ["select", "eq", "is"]) {
-      chain[method] = vi.fn(() => chain);
-    }
+    let updating = false;
+    let conditionalStamp = false;
+    chain.eq = vi.fn(() => chain);
+    chain.is = vi.fn(() => {
+      conditionalStamp = updating;
+      return chain;
+    });
+    // update(...).is(column, null).select("id") is the once-per-period stamp:
+    // it resolves to the rows this caller actually changed.
+    chain.select = vi.fn(() =>
+      conditionalStamp
+        ? Promise.resolve({ data: mocks.stampRows, error: null })
+        : chain,
+    );
     chain.insert = vi.fn((values: unknown) => {
       mocks.writes.push({ table, operation: "insert", values });
       return chain;
     });
     chain.update = vi.fn((values: unknown) => {
       mocks.writes.push({ table, operation: "update", values });
+      updating = true;
       return chain;
     });
     const nextResult = async () => {
@@ -472,6 +496,75 @@ describe("preflightOutboundSms", () => {
       operation: "update",
       values: { hard_limit_reached_at: expect.any(String) },
     });
+  });
+
+  it("emails the owner once when the monthly allowance is first reached", async () => {
+    setUsagePeriod({ inbound_sms_parts: 250, outbound_sms_parts: 250 });
+    mocks.stampRows = [{ id: PERIOD_ID }];
+
+    await expect(
+      preflightOutboundSms({ businessId: BUSINESS_ID, text: "Hello" }),
+    ).resolves.toMatchObject({ allowed: false, reason: "usage_limit_reached" });
+
+    expect(mocks.sendSmsAllowanceReachedEmail).toHaveBeenCalledOnce();
+    expect(mocks.sendSmsAllowanceReachedEmail).toHaveBeenCalledWith({
+      businessId: BUSINESS_ID,
+      usedParts: 500,
+      includedParts: 500,
+      periodEnd: defaultSubscription.current_period_end,
+    });
+    expect(mocks.sendSmsAllowanceWarningEmail).not.toHaveBeenCalled();
+  });
+
+  it("does not email again when the period was already marked as limited", async () => {
+    setUsagePeriod({ inbound_sms_parts: 250, outbound_sms_parts: 250 });
+    mocks.stampRows = [];
+
+    await expect(
+      preflightOutboundSms({ businessId: BUSINESS_ID, text: "Hello" }),
+    ).resolves.toMatchObject({ allowed: false, reason: "usage_limit_reached" });
+
+    expect(mocks.sendSmsAllowanceReachedEmail).not.toHaveBeenCalled();
+  });
+
+  it("emails the owner once when usage first crosses 80 percent", async () => {
+    setUsagePeriod({ inbound_sms_parts: 399, outbound_sms_parts: 0 });
+    mocks.stampRows = [{ id: PERIOD_ID }];
+
+    await expect(
+      preflightOutboundSms({ businessId: BUSINESS_ID, text: "Hello" }),
+    ).resolves.toMatchObject({ allowed: true, warningThresholdReached: true });
+
+    expect(mocks.sendSmsAllowanceWarningEmail).toHaveBeenCalledOnce();
+    expect(mocks.sendSmsAllowanceWarningEmail).toHaveBeenCalledWith({
+      businessId: BUSINESS_ID,
+      usedParts: 400,
+      includedParts: 500,
+      periodEnd: defaultSubscription.current_period_end,
+    });
+    expect(mocks.sendSmsAllowanceReachedEmail).not.toHaveBeenCalled();
+  });
+
+  it("skips the 80 percent warning for accounts that are never cut off", async () => {
+    setBusiness({ sms_overage_opt_in: true });
+    setUsagePeriod({ inbound_sms_parts: 399, outbound_sms_parts: 0 });
+    mocks.stampRows = [{ id: PERIOD_ID }];
+
+    await expect(
+      preflightOutboundSms({ businessId: BUSINESS_ID, text: "Hello" }),
+    ).resolves.toMatchObject({ allowed: true });
+
+    expect(mocks.sendSmsAllowanceWarningEmail).not.toHaveBeenCalled();
+  });
+
+  it("still blocks the send when the owner notice cannot be delivered", async () => {
+    setUsagePeriod({ inbound_sms_parts: 250, outbound_sms_parts: 250 });
+    mocks.stampRows = [{ id: PERIOD_ID }];
+    mocks.sendSmsAllowanceReachedEmail.mockResolvedValue(false);
+
+    await expect(
+      preflightOutboundSms({ businessId: BUSINESS_ID, text: "Hello" }),
+    ).resolves.toMatchObject({ allowed: false, reason: "usage_limit_reached" });
   });
 
   it.each([

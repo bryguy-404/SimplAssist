@@ -4,7 +4,8 @@ import { canUseFeature, resolveBusinessEntitlements } from '@/lib/billing/entitl
 import { assertBookingOperationallyAllowed } from '@/lib/google/bookingOperational.server';
 import { getBookingSettings } from './settings.server';
 import { resolveBookingOffering, type BookingDraft, type BookingSnapshot } from './contracts';
-import { prepareBookingInput, bookingDraftSummary, bookingDraftMissingFields } from './draft';
+import { prepareBookingInput, bookingDraftSummary, bookingDraftMissingFields, effectiveBookingMode } from './draft';
+import { businessWallTimeToInstant } from '@/lib/google/calendarTime';
 import { BookingDraftNotAuthorizedError } from './authorization.server';
 import { VoiceBookingNotSubmittedError } from '@/lib/voice/bookingAccess.server';
 import { createBooking, BookingSlotUnavailableError } from '@/lib/google/calendar';
@@ -12,19 +13,34 @@ import { recordBookingRequest } from '@/lib/ai/bookingRequests';
 import type { VoiceBookingAuthority } from '@/lib/voice/bookingAccess.server';
 
 export class BookingInputError extends Error {}
+/** A time the customer picked, in words, for a request the owner will review. */
+function describeRequestedStart(startTime: string, timezone: string): string {
+  try {
+    const instant = businessWallTimeToInstant(startTime.slice(0, 10), startTime.slice(11), timezone);
+    return new Intl.DateTimeFormat('en-US', { dateStyle: 'full', timeStyle: 'short', timeZone: timezone }).format(instant);
+  } catch {
+    return startTime;
+  }
+}
 export async function buildBookingDraft(args: { businessId: string; conversationId: string; contactId: string; sourceMessageId: string | null; voiceActionId?: string; input: unknown; readback?: string }) {
   const input = prepareBookingInput.parse(args.input);
   await assertBookingOperationallyAllowed(args.businessId);
   if (!canUseFeature(await resolveBusinessEntitlements(args.businessId), 'direct_booking')) throw new Error('booking_not_entitled');
-  const [business, ai, settings, service] = await Promise.all([
+  const [business, ai, settings, service, calendar] = await Promise.all([
     db.from('businesses').select('primary_goal,timezone').eq('id', args.businessId).single(),
     db.from('ai_settings').select('booking_enabled,booking_mode').eq('business_id', args.businessId).single(),
     getBookingSettings(args.businessId),
     input.serviceId ? db.from('services').select('id,name,is_active').eq('business_id', args.businessId).eq('id', input.serviceId).maybeSingle() : Promise.resolve({ data: null, error: null }),
+    db.from('google_calendar_tokens').select('business_id').eq('business_id', args.businessId).maybeSingle(),
   ]);
-  if (business.error || ai.error || service.error || !business.data || !ai.data || business.data.primary_goal !== 'book' || !ai.data.booking_enabled) throw new Error('booking_unavailable');
-  const mode = ai.data.booking_mode;
-  if (mode !== 'collect_info' && mode !== 'schedule_direct') throw new Error('booking_mode_invalid');
+  if (business.error || ai.error || service.error || calendar.error || !business.data || !ai.data || business.data.primary_goal !== 'book' || !ai.data.booking_enabled) throw new Error('booking_unavailable');
+  const savedMode = ai.data.booking_mode;
+  if (savedMode !== 'collect_info' && savedMode !== 'schedule_direct') throw new Error('booking_mode_invalid');
+  // Direct booking needs a connected calendar. When the connection is gone
+  // (revoked or expired), save the appointment as a request the owner reviews
+  // instead of promising a booking that can never reach a calendar.
+  const mode = effectiveBookingMode(savedMode, Boolean(calendar.data));
+  const calendarFallback = mode !== savedMode;
   const catalogService = service.data;
   if (input.serviceId && (!catalogService || !catalogService.is_active)) throw new Error('booking_service_unavailable');
   if (mode === 'schedule_direct' && !catalogService) throw new BookingInputError('Ask which service the customer wants to book.');
@@ -32,7 +48,7 @@ export async function buildBookingDraft(args: { businessId: string; conversation
     ? resolveBookingOffering(mode === 'collect_info' ? { ...settings, services: settings.services.filter(s => s.serviceId !== catalogService.id || s.setting.mode !== 'unavailable') } : settings, catalogService)
     : { serviceId: '', serviceName: input.requestedService ?? 'not specified', settingsRevision: settings.revision, format: settings.defaults?.format ?? 'unspecified' as const, label: settings.defaults?.label ?? 'Appointment', durationMinutes: settings.defaults?.durationMinutes ?? 30, businessAddress: settings.defaults?.businessAddress ?? null, requiresCustomerAddress: settings.defaults?.format === 'customer_site' };
   if (!offering) throw new BookingInputError('This service is not available for direct booking. Offer owner assistance without promising an appointment.');
-  const snapshot: BookingSnapshot = { offering, name: input.name ?? '', phone: input.phone ?? null, email: input.email?.toLowerCase() ?? null, emailAsked: input.emailAsked, customerAddress: input.customerAddress ?? null, startTime: input.startTime ?? null, requestedTime: input.requestedTime ?? null, timezone: business.data.timezone, mode };
+  const snapshot: BookingSnapshot = { offering, name: input.name ?? '', phone: input.phone ?? null, email: input.email?.toLowerCase() ?? null, emailAsked: input.emailAsked, customerAddress: input.customerAddress ?? null, startTime: input.startTime ?? null, requestedTime: input.requestedTime ?? (calendarFallback && input.startTime ? describeRequestedStart(input.startTime, business.data.timezone) : null), timezone: business.data.timezone, mode };
   const missing = bookingDraftMissingFields(snapshot);
   if (missing.length) throw new BookingInputError(`Still needed: ${missing.join(', ')}`);
   const summary = bookingDraftSummary(snapshot);
@@ -72,10 +88,29 @@ export async function confirmBookingDraft(args: { businessId: string; draftId: s
     if (saved.error) throw new Error('booking_result_not_saved');
     return result;
   } catch (error) {
-    const notSubmitted = error instanceof BookingDraftNotAuthorizedError || error instanceof BookingSlotUnavailableError || error instanceof VoiceBookingNotSubmittedError;
+    // A failure is only "uncertain" when the calendar might have been touched.
+    // Every booking reserves a durable row before any calendar write, so when
+    // no such row exists the attempt provably stopped first (time now too
+    // soon, outside business hours, calendar disconnected, a lookup failed).
+    // Say so plainly; otherwise the draft waits forever and blocks the thread.
+    const notSubmitted = error instanceof BookingDraftNotAuthorizedError || error instanceof BookingSlotUnavailableError || error instanceof VoiceBookingNotSubmittedError
+      || await bookingNeverRecorded(args.businessId, args.confirmationMessageId, s.mode === 'schedule_direct');
     await db.from('booking_drafts').update({ status: notSubmitted ? 'failed' : 'uncertain', updated_at: new Date().toISOString() }).eq('business_id', args.businessId).eq('id', draft.id).eq('status', 'submitted');
     if (notSubmitted) return { status: 'failed', summary: 'No appointment was booked. The details or availability changed. Review the current details and obtain a fresh confirmation.' };
     return { status: 'uncertain', summary: 'The booking result is still being checked. Do not say it failed or succeeded, and do not submit another appointment.' };
+  }
+}
+
+/**
+ * True only when a successful read proves no booking or request row exists
+ * for this confirmation. A failed read proves nothing and stays uncertain.
+ */
+async function bookingNeverRecorded(businessId: string, confirmationMessageId: string, direct: boolean): Promise<boolean> {
+  try {
+    const found = await db.from(direct ? 'calendar_bookings' : 'booking_requests').select('id').eq('business_id', businessId).eq('source_message_id', confirmationMessageId).maybeSingle();
+    return !found.error && !found.data;
+  } catch {
+    return false;
   }
 }
 

@@ -342,6 +342,7 @@ export async function reconcileTenantSmsSends() {
     .order("reconciled_at", { nullsFirst: true })
     .limit(20);
   if (pending.error) throw new Error("SMS reconciliation unavailable");
+  let failed = 0;
   for (const r of pending.data ?? []) {
     try {
       const response = await telnyx.messages.retrieve(r.provider_message_id, {
@@ -353,6 +354,11 @@ export async function reconcileTenantSmsSends() {
           response.data as TenantSmsReceipt,
           r.id,
         );
+    } catch {
+      // One message the carrier cannot return (expired record, timeout) must
+      // not stop the rest of the batch from being checked. The row is still
+      // stamped below, so it rotates to the back of the queue.
+      failed++;
     } finally {
       await db
         .from("tenant_sms_sends")
@@ -360,4 +366,6 @@ export async function reconcileTenantSmsSends() {
         .eq("id", r.id);
     }
   }
+  if (failed > 0)
+    console.warn("[sms] Receipt checks needing retry", { failed });
 }

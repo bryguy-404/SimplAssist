@@ -73,11 +73,36 @@ describe("AdminAccountFilters", () => {
     expect(html).not.toContain("maxLength=");
     expect(html).toContain('href="/admin"');
     expect(html).toContain("Find accounts");
-    expect(html).toContain("12</span> visible accounts");
+    expect(html).toContain("12</span> accounts");
+    expect(html).not.toContain("visible account");
     expect(html.indexOf("Search")).toBeLessThan(html.indexOf("Account state"));
     expect(html).toContain("Apply filters");
     expect(html).toContain("Clear all");
-    expect(html).toContain("Filters combine to narrow the newest 75 accounts.");
+    expect(html).toContain("Search and filters work together.");
+    expect(html).not.toContain("Showing the newest accounts only.");
+  });
+
+  it("uses the singular count and the capped-list message when the list hit its limit", () => {
+    const html = renderToStaticMarkup(
+      <AdminAccountFilters
+        filters={{
+          lifecycle: null,
+          ownership: null,
+          partnerId: null,
+          plan: null,
+          query: null,
+        }}
+        partners={[]}
+        visibleCount={1}
+        listIsCapped
+      />,
+    );
+
+    expect(html).toContain("1</span> account<");
+    expect(html).toContain(
+      "Showing the newest accounts only. Search or filter to reach older ones.",
+    );
+    expect(html).not.toContain("Search and filters work together.");
   });
 
   it("offers only the specified account-state, ownership, and plan predicates", () => {
@@ -166,7 +191,7 @@ describe("AdminAccountFilters", () => {
         `<option value="${PARTNER_ID}" selected="">Agency One</option>`,
       ),
     );
-    expect(html).toMatch(/<option value="full" selected="">Full<\/option>/);
+    expect(html).toMatch(/<option value="full" selected="">Pro<\/option>/);
     expect(html).toContain('value="Dental &amp;amp; Co"');
     expect(html).toContain("Active:");
     expect(html).toContain("Failed setup");
@@ -174,7 +199,7 @@ describe("AdminAccountFilters", () => {
     expect(html).toContain("Search: “Dental &amp;amp; Co”");
     expect(html).toContain('aria-label="Remove Failed setup filter"');
     expect(html).toContain('aria-label="Remove Partner: Agency One filter"');
-    expect(html).toContain('aria-label="Remove Full filter"');
+    expect(html).toContain('aria-label="Remove Pro filter"');
     expect(html).toContain(
       'aria-label="Remove Search: “Dental &amp;amp; Co” filter"',
     );

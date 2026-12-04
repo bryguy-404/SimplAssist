@@ -2,6 +2,7 @@ import { Search } from "lucide-react";
 
 import { primaryCtaInlineClass } from "@/lib/glass";
 import type { AdminAccountFilters } from "@/lib/admin/accountFilters";
+import { adminPlanName } from "@/lib/admin/planName";
 import { bodyFaint, card, ink } from "@/lib/theme-v2/theme";
 import {
   AdminOwnershipFields,
@@ -14,6 +15,8 @@ interface AdminAccountFiltersProps {
   filters: AdminAccountFilters;
   partners: AdminAccountPartnerOption[];
   visibleCount: number;
+  /** True when the list hit its load limit, so older accounts need a search. */
+  listIsCapped?: boolean;
 }
 
 const controlClass =
@@ -23,6 +26,7 @@ export function AdminAccountFilters({
   filters,
   partners,
   visibleCount,
+  listIsCapped = false,
 }: AdminAccountFiltersProps) {
   const activeFilters = buildActiveFilterLinks(filters, partners);
 
@@ -37,12 +41,14 @@ export function AdminAccountFilters({
         <div>
           <h2 className={`text-lg font-semibold ${ink}`}>Find accounts</h2>
           <p className={`mt-1 text-xs ${bodyFaint}`}>
-            Filters combine to narrow the newest 75 accounts.
+            {listIsCapped
+              ? "Showing the newest accounts only. Search or filter to reach older ones."
+              : "Search and filters work together."}
           </p>
         </div>
         <p className={`shrink-0 text-sm ${bodyFaint}`}>
           <span className={`text-xl font-semibold ${ink}`}>{visibleCount}</span>{" "}
-          {visibleCount === 1 ? "visible account" : "visible accounts"}
+          {visibleCount === 1 ? "account" : "accounts"}
         </p>
       </div>
 
@@ -99,7 +105,7 @@ export function AdminAccountFilters({
             <option value="chat_only">Chat Only</option>
             <option value="sms_only">Starter</option>
             <option value="sms_and_chat">Growth</option>
-            <option value="full">Full</option>
+            <option value="full">Pro</option>
           </select>
         </FilterLabel>
       </div>
@@ -241,16 +247,7 @@ function lifecycleLabel(
 }
 
 function planLabel(plan: NonNullable<AdminAccountFilters["plan"]>) {
-  switch (plan) {
-    case "chat_only":
-      return "Chat Only";
-    case "sms_only":
-      return "Starter";
-    case "sms_and_chat":
-      return "Growth";
-    case "full":
-      return "Full";
-  }
+  return adminPlanName(plan);
 }
 
 function FilterLabel({

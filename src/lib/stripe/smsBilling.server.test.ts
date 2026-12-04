@@ -2,14 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type Stripe from "stripe";
 const mocks = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), retrieve: vi.fn(), update: vi.fn(), price: vi.fn(),
   invoice: vi.fn(), preview: vi.fn(), customer: vi.fn(), createCheckout: vi.fn(), retrieveCheckout: vi.fn(),
-  createSchedule: vi.fn(), retrieveSchedule: vi.fn(), updateSchedule: vi.fn(), releaseSchedule: vi.fn(), sync: vi.fn(), available: vi.fn() }));
+  createSchedule: vi.fn(), retrieveSchedule: vi.fn(), updateSchedule: vi.fn(), releaseSchedule: vi.fn(), sync: vi.fn(), available: vi.fn(),
+  expireCheckout: vi.fn() }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/supabase/admin", () => ({ supabaseAdmin: { from: mocks.from, rpc: mocks.rpc } }));
 vi.mock("@/lib/billing/planAvailability", () => ({ isPlanAvailable: mocks.available }));
 vi.mock("./subscriptionSync", () => ({ syncStripeSubscription: mocks.sync }));
 vi.mock("./client", () => ({ stripe: { subscriptions: { retrieve: mocks.retrieve, update: mocks.update },
   prices: { retrieve: mocks.price }, invoices: { retrieve: mocks.invoice, createPreview: mocks.preview },
-  customers: { create: mocks.customer }, checkout: { sessions: { create: mocks.createCheckout, retrieve: mocks.retrieveCheckout } },
+  customers: { create: mocks.customer }, checkout: { sessions: { create: mocks.createCheckout, retrieve: mocks.retrieveCheckout, expire: mocks.expireCheckout } },
   subscriptionSchedules: { create: mocks.createSchedule, retrieve: mocks.retrieveSchedule, update: mocks.updateSchedule, release: mocks.releaseSchedule } } }));
 import { confirmSmsPlanChange, createSmsCheckout, previewSmsPlanChange, smsSubscriptionFingerprint, synchronizeSmsBillingOperation,
   preserveSmsSchedulePhase, readSmsBillingChange, bindSmsCheckoutSession, cancelSmsBillingOperation,
@@ -311,5 +312,131 @@ describe("SMS Checkout with a carried gift code", () => {
     mocks.createCheckout.mockRejectedValueOnce(new Error("socket hang up"));
     await expect(createSmsCheckout({ ...args, promotionCodeId: "promo_gift123" })).rejects.toThrow("socket hang up");
     expect(mocks.createCheckout).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+// A customer who backs out of Checkout and then picks a different plan must not
+// be held behind the abandoned Session until it times out (up to 23 hours).
+describe("replacing an abandoned SMS Checkout", () => {
+  const OPEN = ["prepared", "confirming", "pending", "scheduled"];
+  const oldId = "40000000-0000-4000-8000-000000000004", newId = "50000000-0000-4000-8000-000000000005";
+  const args = { businessId: business, plan: "full" as const, priceId: "price_full", setupFeePriceId: null, successUrl: "https://simplassist.com/onboarding?session_id={CHECKOUT_SESSION_ID}", cancelUrl: "https://simplassist.com/onboarding", mode: "onboarding" };
+  const expiresAt = new Date((now + 3600) * 1000).toISOString();
+  let ledger: SmsBillingOperation[];
+  let sessions: Record<string, Record<string, unknown>>;
+  const abandoned = (overrides: Partial<SmsBillingOperation> = {}) => fixtureOperation({ id: oldId, kind: "checkout", state: "pending", target_plan: "sms_only", target_price_id: "price_sms_only",
+    expected_subscription_id: null, expected_customer_id: null, stripe_item_id: null, source_plan: null, source_fingerprint: "a".repeat(64), proration_at: null,
+    checkout_session_id: "cs_old", confirmed_at: new Date(now * 1000).toISOString(), expires_at: expiresAt,
+    quote: { successUrl: "https://simplassist.com/onboarding?old={CHECKOUT_SESSION_ID}", cancelUrl: args.cancelUrl, mode: "onboarding" }, ...overrides });
+  const oldSession = (overrides = {}) => ({ id: "cs_old", livemode: false, customer: "cus_owner", client_reference_id: business, mode: "subscription", status: "open",
+    url: "https://checkout.stripe.com/old", expires_at: Date.parse(expiresAt) / 1000, metadata: { sms_billing_operation_id: oldId, business_id: business, plan: "sms_only" }, ...overrides });
+  const find = (id: unknown) => ledger.find((entry) => entry.id === id)!;
+  beforeEach(() => {
+    current = null; ledger = []; sessions = {};
+    mocks.from.mockImplementation((table: string) => {
+      const filters: Record<string, unknown> = {}; let states: string[] | null = null; let patch: Record<string, unknown> | null = null;
+      const chain = { select: vi.fn(() => chain), order: vi.fn(() => chain), limit: vi.fn(() => chain),
+        eq: vi.fn((column: string, value: unknown) => { filters[column] = value; return chain; }),
+        in: vi.fn((_column: string, values: string[]) => { states = values; return chain; }),
+        update: vi.fn((values: Record<string, unknown>) => { patch = values; return chain; }),
+        maybeSingle: vi.fn(async () => {
+          if (table === "businesses") return { error: null, data: businessRow };
+          if (table === "subscriptions") return { error: null, data: current };
+          const row = ledger.find((entry) => (!filters.id || entry.id === filters.id) && (!filters.state || entry.state === filters.state) &&
+            (!states || states.includes(entry.state))) ?? null;
+          if (row && patch) { Object.assign(row, patch); return { error: null, data: { id: row.id } }; }
+          return { error: null, data: row };
+        }) };
+      return chain;
+    });
+    // Mirrors the database rule under test: one open operation per business, and
+    // a different request is refused while it is open.
+    mocks.rpc.mockImplementation(async (name: string, input: { p_request?: Partial<SmsBillingOperation>; p_operation_id?: string; p_details?: Partial<SmsBillingOperation>; p_payment?: { paid_at: string } }) => {
+      if (name === "acquire_sms_billing_operation") {
+        const request = input.p_request!, open = ledger.find((entry) => OPEN.includes(entry.state));
+        if (open) {
+          if (open.kind !== request.kind || open.target_plan !== request.target_plan || open.target_price_id !== request.target_price_id ||
+            open.source_fingerprint !== request.source_fingerprint) return { data: null, error: { message: "sms_billing_operation_in_progress" } };
+          return { data: open, error: null };
+        }
+        const created = fixtureOperation({ id: newId, kind: "checkout", state: "prepared", target_plan: request.target_plan, target_price_id: request.target_price_id,
+          expected_subscription_id: null, expected_customer_id: null, stripe_item_id: null, source_plan: null, source_fingerprint: request.source_fingerprint,
+          proration_at: null, quote: request.quote, expires_at: expiresAt });
+        ledger.push(created);
+        return { data: created, error: null };
+      }
+      const entry = find(input.p_operation_id);
+      if (name === "confirm_sms_billing_operation" && entry.state === "prepared") Object.assign(entry, { state: "confirming", confirmed_at: new Date().toISOString() });
+      else if (name === "record_sms_billing_operation" && !["applied", "expired"].includes(entry.state)) Object.assign(entry, input.p_details);
+      else if (name === "finalize_paid_sms_billing_operation") {
+        Object.assign(entry, { state: "applied", payment_effective_at: input.p_payment!.paid_at, applied_at: new Date().toISOString() });
+        return { data: true, error: null };
+      }
+      return { data: entry, error: null };
+    });
+    mocks.retrieveCheckout.mockImplementation(async (sessionId: string) => sessions[sessionId]);
+    mocks.expireCheckout.mockImplementation(async (sessionId: string) => { sessions[sessionId].status = "expired"; return sessions[sessionId]; });
+    mocks.createCheckout.mockImplementation(async (params: { customer: string; client_reference_id: string; metadata: Record<string, string>; expires_at: number }) => {
+      sessions.cs_new = { id: "cs_new", livemode: false, customer: params.customer, client_reference_id: params.client_reference_id, mode: "subscription",
+        status: "open", url: "https://checkout.stripe.com/new", expires_at: params.expires_at, metadata: params.metadata };
+      return sessions.cs_new;
+    });
+  });
+
+  it("closes the abandoned Session at Stripe before opening one for the newly chosen plan", async () => {
+    ledger.push(abandoned()); sessions.cs_old = oldSession();
+    expect(await createSmsCheckout(args)).toBe("https://checkout.stripe.com/new");
+    expect(mocks.expireCheckout).toHaveBeenCalledWith("cs_old", {}, { idempotencyKey: `sms-expire:${oldId}` });
+    expect(find(oldId).state).toBe("expired");
+    expect(find(newId)).toMatchObject({ state: "pending", target_plan: "full", checkout_session_id: "cs_new" });
+    expect(mocks.createCheckout).toHaveBeenCalledTimes(1);
+    expect(mocks.createCheckout.mock.calls[0][0].line_items).toEqual([{ price: "price_full", quantity: 1 }]);
+    // Never two payable Sessions: the old one is expired before the new one exists.
+    expect(mocks.expireCheckout.mock.invocationCallOrder[0]).toBeLessThan(mocks.createCheckout.mock.invocationCallOrder[0]);
+  });
+
+  it("releases a plan choice that never reached Stripe without any provider call", async () => {
+    ledger.push(abandoned({ state: "prepared", checkout_session_id: null, confirmed_at: null }));
+    expect(await createSmsCheckout(args)).toBe("https://checkout.stripe.com/new");
+    expect(find(oldId).state).toBe("expired");
+    expect(mocks.expireCheckout).not.toHaveBeenCalled();
+    expect(mocks.createCheckout).toHaveBeenCalledTimes(1);
+  });
+
+  it("creates nothing new while Stripe still reports the earlier Session open", async () => {
+    ledger.push(abandoned()); sessions.cs_old = oldSession();
+    mocks.expireCheckout.mockRejectedValue(new Error("provider unavailable"));
+    await expect(createSmsCheckout(args)).rejects.toThrow("sms_billing_recovery_required");
+    expect(find(oldId).state).toBe("pending");
+    expect(ledger).toHaveLength(1);
+    expect(mocks.createCheckout).not.toHaveBeenCalled();
+  });
+
+  it("returns to the earlier purchase instead of selling a second plan when that Session was paid", async () => {
+    ledger.push(abandoned());
+    sessions.cs_old = oldSession({ status: "complete", payment_status: "paid", subscription: "sub_new" });
+    mocks.expireCheckout.mockRejectedValue(new Error("only open sessions can be expired"));
+    sub = { ...sub, id: "sub_new", metadata: { business_id: business, sms_billing_operation_id: oldId },
+      items: { has_more: false, data: [{ id: "si_new", quantity: 1, price: approvedPrice("sms_only"), current_period_start: start, current_period_end: end }] } } as unknown as Stripe.Subscription;
+    mocks.invoice.mockImplementation(async () => invoice({ billing_reason: "subscription_create", parent: { subscription_details: { subscription: "sub_new" } } }));
+    expect(await createSmsCheckout(args)).toBe("https://simplassist.com/onboarding?old=cs_old");
+    expect(find(oldId).state).toBe("applied");
+    expect(ledger).toHaveLength(1);
+    expect(mocks.createCheckout).not.toHaveBeenCalled();
+  });
+
+  it("leaves a plan change on a live subscription alone", async () => {
+    ledger.push(abandoned({ kind: "upgrade", checkout_session_id: null }));
+    await expect(createSmsCheckout(args)).rejects.toThrow("sms_billing_operation_in_progress");
+    expect(find(oldId).state).toBe("pending");
+    expect(mocks.expireCheckout).not.toHaveBeenCalled(); expect(mocks.createCheckout).not.toHaveBeenCalled();
+  });
+
+  it("still resumes the same Checkout when the customer picks the same plan again", async () => {
+    await createSmsCheckout(args);
+    expect(await createSmsCheckout(args)).toBe("https://checkout.stripe.com/new");
+    expect(ledger).toHaveLength(1);
+    expect(mocks.expireCheckout).not.toHaveBeenCalled(); expect(mocks.createCheckout).toHaveBeenCalledTimes(1);
   });
 });

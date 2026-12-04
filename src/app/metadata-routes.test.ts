@@ -42,6 +42,7 @@ describe("search-engine metadata routes", () => {
           "/conversations",
           "/knowledge-gaps",
           "/settings",
+          "/voicemails",
           "/widget$",
           "/widget/preview",
           "/waitlist/",

@@ -1,6 +1,7 @@
 import { OAuth2Client, type Credentials } from "google-auth-library";
 import { google, calendar_v3 } from "googleapis";
 import { getCanonicalAppOrigin } from "@/lib/branding/defaultBrand";
+import { sendCalendarDisconnectedEmail } from "@/lib/email/ownerAlerts";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 
 const SCOPES = [
@@ -153,7 +154,14 @@ export async function getAuthenticatedClient(
           "Failed to fence an invalid Google Calendar credential",
         );
       }
-      if (disconnected === true) return null;
+      if (disconnected === true) {
+        // Google has definitively rejected this credential and it is now
+        // removed. Tell the owner once; otherwise direct booking stays off
+        // with nothing prompting them to reconnect. Not awaited: callers run
+        // inside tight provider deadlines and the notice never throws.
+        void sendCalendarDisconnectedEmail({ businessId });
+        return null;
+      }
       if (credentialCasReloads >= MAX_CREDENTIAL_CAS_RELOADS) {
         throw new Error("Google Calendar credential changed during refresh");
       }

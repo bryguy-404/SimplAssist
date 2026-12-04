@@ -174,10 +174,9 @@ describe("AdminAccountHealthChips", () => {
     const html = render();
 
     for (const label of [
-      "Lifecycle: live",
-      "Billing: sms and chat · active",
-      "SMS: ready",
-      "A2P: approved",
+      ">Live</span>",
+      "Billing: Growth · active",
+      "Texting: live",
       "Calendar: connected",
       "AI: active (SMS + web chat)",
       "Booking: direct",
@@ -185,10 +184,12 @@ describe("AdminAccountHealthChips", () => {
     ]) {
       expect(html).toContain(label);
     }
+    // Once texting is live the separate carrier-approval chip is omitted.
+    expect(html).not.toContain("Texting approval:");
   });
 
   it("shows past due separately while retaining active AI presentation", () => {
-    const label = "Billing: sms and chat · past due";
+    const label = "Billing: Growth · past due";
     const html = render({
       entitlements: {
         plan: "sms_and_chat",
@@ -276,8 +277,8 @@ describe("AdminAccountHealthChips", () => {
   });
 
   it.each([
-    ["invoiced" as const, "Billing: sms and chat · invoiced"],
-    ["comped" as const, "Billing: sms and chat · comped"],
+    ["invoiced" as const, "Billing: Growth · invoiced"],
+    ["comped" as const, "Billing: Growth · comped"],
   ])("preserves %s partner billing", (billingMode, label) => {
     const html = render({
       onboardingCompletedAt: null,
@@ -310,10 +311,11 @@ describe("AdminAccountHealthChips", () => {
     expect(html.indexOf("Account suspended")).toBeLessThan(
       html.indexOf("Texting paused"),
     );
+    expect(html).toContain(">Live</span>");
     expect(html.indexOf("Texting paused")).toBeLessThan(
-      html.indexOf("Lifecycle: live"),
+      html.indexOf(">Live</span>"),
     );
-    expect(html.indexOf("Lifecycle: live")).toBeLessThan(
+    expect(html.indexOf(">Live</span>")).toBeLessThan(
       html.indexOf("Billing:"),
     );
   });
@@ -325,7 +327,7 @@ describe("AdminAccountHealthChips", () => {
         deletedAt: "2026-08-04T12:00:00.000Z",
         deletionScheduledFor: "2026-10-03T12:00:00.000Z",
       },
-      "Lifecycle: pending deletion",
+      ">Pending deletion</span>",
     ],
     [
       "terminal cleanup",
@@ -333,7 +335,7 @@ describe("AdminAccountHealthChips", () => {
         deletedAt: "2026-08-04T12:00:00.000Z",
         deletionScheduledFor: null,
       },
-      "Lifecycle: terminal",
+      ">Deleted</span>",
     ],
   ] as const)(
     "keeps %s ahead of operation and technical chips",
@@ -344,6 +346,7 @@ describe("AdminAccountHealthChips", () => {
         aiRepliesPausedAt: "2026-08-03T09:15:00.000Z",
       });
 
+      expect(html).toContain(lifecycleChip);
       expect(html.indexOf(lifecycleChip)).toBeLessThan(
         html.indexOf("Account suspended"),
       );
@@ -368,7 +371,7 @@ describe("AdminAccountHealthChips", () => {
     });
 
     expect(html).toContain("Onboarding: Business Verification");
-    expect(html).toContain("SMS: 2 active phones");
+    expect(html).toContain("Texting: 2 active phone numbers");
     expect(html).toContain("Setup: Phone assignment failed");
     expect(html).toContain("Setup: Pending number provisioning failed");
     expect(html).toContain("Last activity: none recorded");
@@ -403,12 +406,45 @@ describe("AdminAccountHealthChips", () => {
     });
 
     expect(html).toContain("Onboarding: Carrier Review");
-    expect(html).toContain("A2P: pending");
+    expect(html).toContain("Texting approval: with the carrier");
     expect(html).toContain("Calendar: not connected");
     expect(html).toContain("AI: not configured");
     expect(html).toContain("Last activity: none recorded");
     expect(html).not.toContain("<details");
     expect(html).not.toContain(" more</summary>");
+  });
+
+  it("shows one texting status until the carrier approves, then names what blocks the number", () => {
+    const awaitingApproval = render({
+      onboardingCompletedAt: null,
+      onboardingStep: "carrier_review",
+      campaignStatus: "pending",
+      activePhoneCount: 0,
+      smsReadiness: null,
+    });
+
+    expect(awaitingApproval).toContain("Texting approval: with the carrier");
+    expect(awaitingApproval).not.toContain("Texting: ");
+
+    const awaitingReview = render({
+      onboardingCompletedAt: null,
+      onboardingStep: "carrier_review",
+      riskReviewStatus: "pending_review",
+      campaignStatus: "pending",
+      activePhoneCount: 0,
+      smsReadiness: null,
+    });
+
+    expect(awaitingReview).toContain("Texting approval: needs your review");
+    expect(awaitingReview).not.toContain("Texting: ");
+
+    const approvedWithoutNumber = render({
+      activePhoneCount: 0,
+      smsReadiness: null,
+    });
+
+    expect(approvedWithoutNumber).toContain("Texting approval: approved");
+    expect(approvedWithoutNumber).toContain("Texting: no phone number");
   });
 
   it("uses a hardcoded, independent danger/warning inventory and never collapses one", () => {
@@ -417,17 +453,17 @@ describe("AdminAccountHealthChips", () => {
     const expectedDangerAndWarning = [
       {
         id: "row.lifecycle.terminal",
-        label: "Terminally cleaned",
+        label: "Deleted",
         tone: "danger",
       },
       {
         id: "health.lifecycle",
-        label: "Lifecycle: terminal",
+        label: "Deleted",
         tone: "danger",
       },
       {
         id: "row.telnyx_submission_disabled",
-        label: "No Telnyx submit",
+        label: "Carrier registration on hold",
         tone: "danger",
       },
       {
@@ -452,72 +488,72 @@ describe("AdminAccountHealthChips", () => {
       },
       {
         id: "health.billing",
-        label: "Billing: sms only · canceled",
+        label: "Billing: Starter · canceled",
         tone: "danger",
       },
       {
         id: "health.billing",
-        label: "Billing: sms and chat · canceled",
+        label: "Billing: Growth · canceled",
         tone: "danger",
       },
       {
         id: "health.billing",
-        label: "Billing: full · canceled",
+        label: "Billing: Pro · canceled",
         tone: "danger",
       },
       {
         id: "health.billing",
-        label: "Billing: sms only · invoiced",
+        label: "Billing: Starter · invoiced",
         tone: "danger",
       },
       {
         id: "health.billing",
-        label: "Billing: sms and chat · invoiced",
+        label: "Billing: Growth · invoiced",
         tone: "danger",
       },
       {
         id: "health.billing",
-        label: "Billing: full · invoiced",
+        label: "Billing: Pro · invoiced",
         tone: "danger",
       },
       {
         id: "health.billing",
-        label: "Billing: sms only · comped",
+        label: "Billing: Starter · comped",
         tone: "danger",
       },
       {
         id: "health.billing",
-        label: "Billing: sms and chat · comped",
+        label: "Billing: Growth · comped",
         tone: "danger",
       },
       {
         id: "health.billing",
-        label: "Billing: full · comped",
+        label: "Billing: Pro · comped",
         tone: "danger",
       },
       {
         id: "health.sms",
-        label: "SMS: assignment failed",
+        label: "Texting: number failed to connect",
         tone: "danger",
       },
       {
         id: "health.sms",
-        label: "SMS: 2 active phones",
+        label: "Texting: 2 active phone numbers",
         tone: "danger",
       },
       {
         id: "health.a2p",
-        label: "A2P: submission failed",
+        label: "Texting approval: submission failed",
         tone: "danger",
       },
       {
         id: "health.a2p",
-        label: "A2P: risk blocked",
+        label: "Texting approval: needs your review",
         tone: "danger",
       },
       {
         id: "health.a2p",
-        label: "A2P: rejected",
+        label: "Texting approval: rejected by carrier",
         tone: "danger",
       },
       {
@@ -572,7 +608,7 @@ describe("AdminAccountHealthChips", () => {
       },
       {
         id: "health.lifecycle",
-        label: "Lifecycle: pending deletion",
+        label: "Pending deletion",
         tone: "warning",
       },
       {
@@ -602,7 +638,7 @@ describe("AdminAccountHealthChips", () => {
       },
       {
         id: "health.billing",
-        label: "Billing: sms and chat · past due",
+        label: "Billing: Growth · past due",
         tone: "warning",
       },
       {
@@ -612,27 +648,34 @@ describe("AdminAccountHealthChips", () => {
       },
       {
         id: "health.sms",
-        label: "SMS: blocked",
+        label: "Texting: blocked",
         tone: "warning",
       },
       {
         id: "health.sms",
-        label: "SMS: campaign not approved",
+        label: "Texting: waiting on carrier approval",
         tone: "warning",
       },
       {
         id: "health.sms",
-        label: "SMS: assignment pending",
+        label: "Texting: number being connected",
         tone: "warning",
       },
       {
         id: "health.sms",
-        label: "SMS: messaging profile missing",
+        label: "Texting: messaging setup missing",
         tone: "warning",
       },
       {
         id: "health.sms",
-        label: "SMS: no active phone",
+        label: "Texting: no phone number",
+        tone: "warning",
+      },
+      {
+        // Same wording as the blocked chip above, but a carrier-pending
+        // account waiting on the administrator is a warning, not a danger.
+        id: "health.a2p",
+        label: "Texting approval: needs your review",
         tone: "warning",
       },
       {
@@ -782,6 +825,10 @@ describe("AdminAccountHealthChips", () => {
     const rejectedRegistrationHealth = healthVariant((health) => {
       health.registration.state = "rejected";
     });
+    const pendingReviewRegistrationHealth = healthVariant((health) => {
+      health.registration.state = "pending";
+      health.registration.riskReviewStatus = "pending_review";
+    });
     const planLimitedHealth = healthVariant((health) => {
       health.ai.state = "plan_limited";
       health.booking.state = "plan_limited";
@@ -879,6 +926,10 @@ describe("AdminAccountHealthChips", () => {
         account: listAccount(),
       },
       {
+        health: pendingReviewRegistrationHealth,
+        account: listAccount(),
+      },
+      {
         health: warningHealth,
         account: listAccount({ lifecycle: "scheduled" }),
       },
@@ -918,17 +969,26 @@ describe("AdminAccountHealthChips", () => {
     }));
 
     for (const expected of expectedDangerAndWarning) {
+      // Tone is part of the lookup because "Texting approval: needs your
+      // review" exists at both severities. A tone regression still fails:
+      // the expected entry is then no longer found.
       const fixture = fixtures.find(({ descriptors }) =>
         descriptors.some(
           (descriptor) =>
             descriptor.id === expected.id &&
-            descriptor.label === expected.label,
+            descriptor.label === expected.label &&
+            descriptor.tone === expected.tone,
         ),
       );
-      expect(fixture, `${expected.id}: ${expected.label}`).toBeDefined();
+      expect(
+        fixture,
+        `${expected.id}: ${expected.label} (${expected.tone})`,
+      ).toBeDefined();
       const matchingDescriptor = fixture?.descriptors.find(
         (descriptor) =>
-          descriptor.id === expected.id && descriptor.label === expected.label,
+          descriptor.id === expected.id &&
+          descriptor.label === expected.label &&
+          descriptor.tone === expected.tone,
       );
       expect(matchingDescriptor?.tone).toBe(expected.tone);
       expect(directlyVisibleMarkup(fixture?.html ?? "")).toContain(
@@ -1027,15 +1087,15 @@ describe("AdminAccountHealthChips", () => {
 
     expect(descriptors.map(({ label }) => label)).toEqual(
       expect.arrayContaining([
-        "Lifecycle: pending deletion",
+        "Pending deletion",
         "Account suspended",
         "AI replies paused",
         "Texting paused",
         "Bookings paused",
-        "Billing: sms and chat · past due",
+        "Billing: Growth · past due",
         "Past due",
-        "SMS: 2 active phones",
-        "A2P: submission failed",
+        "Texting: 2 active phone numbers",
+        "Texting approval: submission failed",
         "Calendar: not connected",
         "AI: setup pending",
         "Booking: Calendar needed",
@@ -1050,18 +1110,21 @@ describe("AdminAccountHealthChips", () => {
         "Setup: Setup invite failed",
         "Setup: Provisioning outcome unresolved",
         "Last activity: Aug 4, 2026, 11:45 AM",
-        "Risk: pending_review",
-        "Brand: pending",
-        "Campaign: pending",
-        "No Telnyx submit",
-        "Pilot",
-        "Comped",
-        "Billing exempt",
+        "Carrier registration on hold",
+        "Free account (pilot)",
+        "Free account (comped)",
+        "Free account (exempt)",
         "Deletion scheduled",
-        "Terminally cleaned",
+        "Deleted",
       ]),
     );
-    expect(descriptors).toHaveLength(32);
+    // The raw risk, brand and campaign list chips were removed on purpose.
+    expect(descriptors).toHaveLength(29);
+    expect(
+      descriptors.filter(({ id }) =>
+        ["row.risk", "row.brand", "row.campaign"].includes(id),
+      ),
+    ).toEqual([]);
 
     const onboardingHealth = normalizedHealth({
       onboardingCompletedAt: null,
@@ -1141,6 +1204,19 @@ describe("AdminAccountHealthChips", () => {
         }),
       ),
       healthVariant((value) => {
+        value.registration.state = "pending";
+        value.registration.riskReviewStatus = "pending_review";
+      }),
+      healthVariant((value) => {
+        value.phone = {
+          state: "missing",
+          activeCount: 0,
+          smsReady: false,
+          blockReason: null,
+          assignmentStatus: null,
+        };
+      }),
+      healthVariant((value) => {
         value.ai.state = "plan_limited";
       }),
       healthVariant((value) => {
@@ -1174,37 +1250,36 @@ describe("AdminAccountHealthChips", () => {
       ...fallbackRowDescriptors.map(({ label }) => label),
     ]);
     const everyCurrentLabelBranch = [
-      "Terminally cleaned",
-      "Lifecycle: live",
+      "Deleted",
+      "Live",
       "Onboarding: Carrier Review",
-      "Lifecycle: pending deletion",
-      "Lifecycle: terminal",
+      "Pending deletion",
       "Account suspended",
       "AI replies paused",
       "Texting paused",
       "Bookings paused",
-      "Billing: sms and chat · active",
+      "Billing: Growth · active",
       "Billing: not started · no subscription",
       "Billing: unresolved plan · unknown",
-      "Billing: sms and chat · canceled",
-      "Billing: sms and chat · past due",
-      "Billing: sms and chat · invoiced",
-      "Billing: sms and chat · comped",
+      "Billing: Growth · canceled",
+      "Billing: Growth · past due",
+      "Billing: Growth · invoiced",
+      "Billing: Growth · comped",
       "Past due",
-      "SMS: ready",
-      "SMS: blocked",
-      "SMS: campaign not approved",
-      "SMS: assignment pending",
-      "SMS: assignment failed",
-      "SMS: messaging profile missing",
-      "SMS: no active phone",
-      "SMS: 2 active phones",
-      "A2P: approved",
-      "A2P: pending",
-      "A2P: submission failed",
-      "A2P: risk blocked",
-      "A2P: rejected",
-      "A2P: not started",
+      "Texting: live",
+      "Texting: blocked",
+      "Texting: waiting on carrier approval",
+      "Texting: number being connected",
+      "Texting: number failed to connect",
+      "Texting: messaging setup missing",
+      "Texting: no phone number",
+      "Texting: 2 active phone numbers",
+      "Texting approval: approved",
+      "Texting approval: with the carrier",
+      "Texting approval: needs your review",
+      "Texting approval: submission failed",
+      "Texting approval: rejected by carrier",
+      "Texting approval: not started",
       "Calendar: connected",
       "Calendar: not connected",
       "AI: active (SMS + web chat)",
@@ -1229,22 +1304,39 @@ describe("AdminAccountHealthChips", () => {
       "Setup: Provisioning outcome unresolved",
       "Last activity: Aug 4, 2026, 11:45 AM",
       "Last activity: none recorded",
-      "Risk: pending_review",
-      "Risk: not_started",
-      "Brand: pending",
-      "Brand: not submitted",
-      "Campaign: pending",
-      "Campaign: not submitted",
-      "No Telnyx submit",
-      "Pilot",
-      "Comped",
-      "Billing exempt",
+      "Carrier registration on hold",
+      "Free account (pilot)",
+      "Free account (comped)",
+      "Free account (exempt)",
       "Deletion scheduled",
       "Deletion scheduled · 10/3/2026",
     ] as const;
 
     for (const label of everyCurrentLabelBranch) {
       expect(coverageLabels, label).toContain(label);
+    }
+    // "Deleted" is produced by both the list tombstone chip and the health
+    // lifecycle chip, so pin each source separately.
+    expect(
+      buildAdminAccountChipDescriptors({
+        health: null,
+        listAccount: listAccount({ lifecycle: "terminal" }),
+      }).map(({ id, label }) => ({ id, label })),
+    ).toEqual([{ id: "row.lifecycle.terminal", label: "Deleted" }]);
+    expect(
+      buildAdminAccountChipDescriptors({
+        health: healthVariant((value) => {
+          value.lifecycle.state = "terminal";
+        }),
+      }).find(({ id }) => id === "health.lifecycle")?.label,
+    ).toBe("Deleted");
+    for (const removedPrefix of ["Risk:", "Brand:", "Campaign:"]) {
+      expect(
+        Array.from(coverageLabels).filter((label) =>
+          label.startsWith(removedPrefix),
+        ),
+        removedPrefix,
+      ).toEqual([]);
     }
 
     for (const variant of coverageHealthVariants) {
@@ -1284,16 +1376,13 @@ describe("AdminAccountHealthChips", () => {
     for (const collapsedLabel of [
       "Last activity: Aug 4, 2026, 11:45 AM",
       "Calendar: not connected",
-      "Risk: pending_review",
-      "Brand: pending",
-      "Campaign: pending",
-      "Pilot",
-      "Comped",
-      "Billing exempt",
+      "Free account (pilot)",
+      "Free account (comped)",
+      "Free account (exempt)",
     ]) {
       expect(disclosure).toContain(collapsedLabel);
     }
-    expect(disclosure).toContain("+8 more");
+    expect(disclosure).toContain("+5 more");
   });
 
   it("pins lifecycle first, then applies severity, category, and stable rank ordering", () => {
@@ -1335,9 +1424,6 @@ describe("AdminAccountHealthChips", () => {
       "health.calendar",
       "health.ai",
       "health.booking",
-      "row.risk",
-      "row.brand",
-      "row.campaign",
       "health.activity",
     ]);
 
@@ -1346,9 +1432,9 @@ describe("AdminAccountHealthChips", () => {
     expect(visible.indexOf("Onboarding: Carrier Review")).toBeLessThan(
       visible.indexOf("Account suspended"),
     );
-    expect(visible).toContain("No Telnyx submit");
+    expect(visible).toContain("Carrier registration on hold");
     expect(html.match(/<details/g)).toHaveLength(1);
-    expect(html).toContain("+4 more");
+    expect(html).toContain("+1 more");
   });
 
   it("uses fixed setup-reason ranks even when source reasons arrive reversed", () => {
@@ -1422,11 +1508,11 @@ describe("AdminAccountHealthChips", () => {
     const html = renderList(health, account);
     const visible = directlyVisibleMarkup(html);
 
-    expect(visible).toContain("Lifecycle: pending deletion");
+    expect(visible).toContain(">Pending deletion</span>");
     expect(visible).toContain("Account suspended");
     expect(visible).toContain("Deletion scheduled · 10/3/2026");
     expect(html.match(/<details/g)).toHaveLength(1);
-    expect(html).toContain("+4 more");
+    expect(html).toContain("+1 more");
   });
 
   it("offers Show less while the native chip disclosure is expanded", () => {

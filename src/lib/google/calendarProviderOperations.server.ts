@@ -390,7 +390,7 @@ export async function claimNextCalendarProviderOperationReconciliation(): Promis
     },
     "claim_reconciliation"
   );
-  if (data === null) return null;
+  if (data === null || isEmptyComposite(data)) return null;
   const operation = requireCalendarProviderOperation(
     data,
     "claim_reconciliation"
@@ -574,6 +574,20 @@ function sameNullableTimestamp(
 ): boolean {
   if (stored === null || submitted === null) return stored === submitted;
   return new Date(stored).toISOString() === new Date(submitted).toISOString();
+}
+
+/**
+ * A database function that returns one row type and finds nothing returns
+ * NULL, which arrives here as a row whose every column is null rather than
+ * as `null`. That is an empty queue, not a malformed operation.
+ */
+function isEmptyComposite(data: unknown): boolean {
+  if (Array.isArray(data)) {
+    return data.length === 0 || (data.length === 1 && isEmptyComposite(data[0]));
+  }
+  if (!isRecord(data)) return false;
+  const values = Object.values(data);
+  return values.length > 0 && values.every((value) => value === null);
 }
 
 function requireCalendarProviderOperation(

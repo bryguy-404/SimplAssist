@@ -73,11 +73,9 @@ describe("AdminAccountHealthCard", () => {
 
     for (const label of [
       "Account health",
-      "Operations",
-      "Account operations",
       "Lifecycle and activity",
       "Billing",
-      "Phone and A2P registration",
+      "Texting setup",
       "AI, Calendar, and booking",
       "Last activity",
       "Aug 4, 2026, 11:45 AM",
@@ -87,42 +85,14 @@ describe("AdminAccountHealthCard", () => {
     }
   });
 
-  it("shows effective service pauses while retaining only independently stored pause times", () => {
+  it("leaves pause and suspension state to the service controls", () => {
     const html = render({
       operationsSuspendedAt: "2026-08-04T11:30:00.000Z",
       textingPausedAt: "2026-08-03T09:15:00.000Z",
     });
 
-    expect(html).toMatch(
-      /Account operations<\/dt><dd[^>]*>Suspended<\/dd>/,
-    );
-    expect(html).toContain("Aug 4, 2026, 11:30 AM");
-    expect(html).toMatch(/AI replies<\/dt><dd[^>]*>Paused<\/dd>/);
-    expect(html).toMatch(/Texting<\/dt><dd[^>]*>Paused<\/dd>/);
-    expect(html).toMatch(/Bookings<\/dt><dd[^>]*>Paused<\/dd>/);
-    expect(html).toMatch(
-      /AI replies paused at<\/dt><dd[^>]*>None recorded<\/dd>/,
-    );
-    expect(html).toMatch(
-      /Texting paused at<\/dt><dd[^>]*>Aug 3, 2026, 9:15 AM<\/dd>/,
-    );
-    expect(html).toMatch(
-      /Bookings paused at<\/dt><dd[^>]*>None recorded<\/dd>/,
-    );
-  });
-
-  it("distinguishes an independent pause from active account operations", () => {
-    const html = render({
-      bookingsPausedAt: "2026-08-03T09:15:00.000Z",
-    });
-
-    expect(html).toMatch(/Account operations<\/dt><dd[^>]*>Active<\/dd>/);
-    expect(html).toMatch(/AI replies<\/dt><dd[^>]*>Active<\/dd>/);
-    expect(html).toMatch(/Texting<\/dt><dd[^>]*>Active<\/dd>/);
-    expect(html).toMatch(/Bookings<\/dt><dd[^>]*>Paused<\/dd>/);
-    expect(html).toMatch(
-      /Bookings paused at<\/dt><dd[^>]*>Aug 3, 2026, 9:15 AM<\/dd>/,
-    );
+    expect(html).not.toContain("Account operations");
+    expect(html).not.toContain("Texting paused at");
   });
 
   it("explains that past-due billing remains feature-active", () => {

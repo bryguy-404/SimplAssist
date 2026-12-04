@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 import { appendRegistrationEvent, serializeError } from "./audit";
 import {
   beginProviderCreateIntent,
+  releaseProviderCreateIntentIfRejected,
   resolveProviderCreateIntents,
   type ProviderCreateIntentSpec,
 } from "./providerCreateIntent";
@@ -14,6 +15,11 @@ const MESSAGING_PROFILE_CREATE_INTENT = {
   eventType: "messaging_profile_create_intent",
   resourceType: "messaging_profile",
 } as const satisfies ProviderCreateIntentSpec;
+// An earlier create whose outcome was never learned keeps Retry fenced for
+// this long. Past it, the name lookup below is authoritative: the old request
+// ended long ago, and the same window is what makes a registration claim
+// stale, so no older attempt can still be mid-request.
+const UNRESOLVED_CREATE_INTENT_WAIT_MS = 15 * 60_000;
 
 function appBaseUrl(): string {
   const url = process.env.NEXT_PUBLIC_APP_URL;
@@ -198,9 +204,12 @@ export async function createMessagingProfile(businessId: string): Promise<void> 
       return;
     }
 
+    // The lookup above just proved Telnyx holds no profile for this business,
+    // which is what allows an aged unresolved intent to be retired here.
     const createIntentId = await beginProviderCreateIntent({
       businessId,
       spec: MESSAGING_PROFILE_CREATE_INTENT,
+      abandonUnresolvedAfterMs: UNRESOLVED_CREATE_INTENT_WAIT_MS,
     });
     // The partial unique index serializes unresolved intents. A contender
     // delayed until after the winner resolved can acquire a new intent, so
@@ -214,18 +223,31 @@ export async function createMessagingProfile(businessId: string): Promise<void> 
       });
       return;
     }
-    const response = await telnyx.messagingProfiles.create(
-      {
-        name: profileName,
-        whitelisted_destinations: ["US"],
-        webhook_url: webhookUrl,
-        webhook_failover_url: webhookUrl,
-      },
-      // The SDK has no configured idempotency header for this endpoint.
-      // Avoid an automatic second POST after an ambiguous transport error;
-      // the next launch attempt recovers by deterministic provider name.
-      { maxRetries: 0 }
-    );
+    let response: Awaited<ReturnType<typeof telnyx.messagingProfiles.create>>;
+    try {
+      response = await telnyx.messagingProfiles.create(
+        {
+          name: profileName,
+          whitelisted_destinations: ["US"],
+          webhook_url: webhookUrl,
+          webhook_failover_url: webhookUrl,
+        },
+        // The SDK has no configured idempotency header for this endpoint.
+        // Avoid an automatic second POST after an ambiguous transport error;
+        // the next launch attempt recovers by deterministic provider name.
+        { maxRetries: 0 }
+      );
+    } catch (cause) {
+      // A definite refusal created nothing, so Retry must not stay fenced.
+      // Timeouts, 5xx and transport errors keep the fence.
+      await releaseProviderCreateIntentIfRejected({
+        businessId,
+        spec: MESSAGING_PROFILE_CREATE_INTENT,
+        intentId: createIntentId,
+        providerError: cause,
+      });
+      throw cause;
+    }
 
     const profileId = response.data?.id;
     if (

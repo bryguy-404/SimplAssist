@@ -4470,6 +4470,24 @@ describe("revisioned booking tools", () => {
     await turn('create_booking', { customer_name: 'Pat', service_name: 'Estimate', start_time: '2026-09-23T10:00:00' });
     expect(mocks.createBooking).not.toHaveBeenCalled(); expect(mocks.confirmDraft).not.toHaveBeenCalled();
   });
+  it('falls back to saving a reviewed request when direct booking has no connected calendar', async () => {
+    tableResults.set('google_calendar_tokens', { data: null, error: null });
+    const result = await turn('prepare_booking', { emailAsked: true, name: 'Pat' });
+    const firstRequest = mocks.anthropicCreate.mock.calls[0][0] as { tools: Array<{ name: string }> };
+    const toolNames = firstRequest.tools.map((tool) => tool.name);
+    expect(toolNames).toContain('prepare_booking');
+    expect(toolNames).toContain('confirm_booking');
+    expect(toolNames).not.toContain('check_availability');
+    expect(mocks.buildSystemPrompt.mock.calls[0][1]).toMatchObject({ booking_mode: 'collect_info' });
+    expect(mocks.prepareDraft).toHaveBeenCalledOnce();
+    expect(result.bookingReview).toEqual({ draftId: 'draft', revision: 2 });
+  });
+  it('keeps direct booking tools while the calendar is connected', async () => {
+    await turn('prepare_booking', { emailAsked: true, name: 'Pat' });
+    const firstRequest = mocks.anthropicCreate.mock.calls[0][0] as { tools: Array<{ name: string }> };
+    expect(firstRequest.tools.map((tool) => tool.name)).toContain('check_availability');
+    expect(mocks.buildSystemPrompt.mock.calls[0][1]).toMatchObject({ booking_mode: 'schedule_direct' });
+  });
   it('does not execute booking tools in previews', async () => {
     await turn('confirm_booking', { draftId: 'draft', revision: 2 }, { isPreview: true, persistBookingRequests: false });
     expect(mocks.confirmDraft).not.toHaveBeenCalled(); expect(mocks.createBooking).not.toHaveBeenCalled();

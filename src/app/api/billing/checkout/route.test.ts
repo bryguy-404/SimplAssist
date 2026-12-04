@@ -1163,6 +1163,41 @@ describe("POST /api/billing/checkout onboarding precedence", () => {
     });
   });
 
+  it.each([
+    [
+      "sms_billing_operation_in_progress",
+      409,
+      "Another billing change is still in progress for this account. Wait a moment and try again.",
+    ],
+    [
+      "sms_billing_checkout_expired",
+      409,
+      "Your previous Checkout expired. Try again to start a new one.",
+    ],
+    [
+      "sms_billing_some_future_code",
+      503,
+      "Checkout is temporarily unavailable. Try again shortly.",
+    ],
+  ] as const)(
+    "shows plain text, never the raw %s code, to the customer",
+    async (code, status, message) => {
+      const { SmsBillingError } = await import("@/lib/stripe/smsBilling");
+      queueResults(
+        { data: { ...BUSINESS, billing_exempt: false }, error: null },
+        { data: null, error: null },
+      );
+      mocks.createCheckoutSession.mockRejectedValue(
+        new SmsBillingError(code, status),
+      );
+
+      const response = await POST(request("onboarding", "sms_and_chat"));
+
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual({ error: message, code });
+    },
+  );
+
   it("logs only bounded error metadata for an unexpected Checkout failure", async () => {
     const sentinel = "customer@example.com sk_test_do_not_log";
     queueResults(

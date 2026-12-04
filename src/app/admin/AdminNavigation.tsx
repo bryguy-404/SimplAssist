@@ -7,12 +7,13 @@ import { Menu, X } from "lucide-react";
 
 import AdminSignOutButton from "./AdminSignOutButton";
 
+// Day-to-day pages first, partner setup together, occasional tools last.
 const ADMIN_SECTIONS = [
-  { href: "/admin/clients", label: "Clients" },
-  { href: "/admin/metrics", label: "Metrics" },
-  { href: "/admin/voice", label: "Voice pilot" },
-  { href: "/admin/partners", label: "Partners" },
   { href: "/admin/tickets", label: "Tickets" },
+  { href: "/admin/metrics", label: "Metrics" },
+  { href: "/admin/partners", label: "Partners" },
+  { href: "/admin/clients", label: "Partner clients" },
+  { href: "/admin/voice", label: "Voice pilot" },
   { href: "/admin/waitlist", label: "Waitlist" },
   { href: "/admin/gift-codes", label: "Gift codes" },
 ] as const;

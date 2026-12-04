@@ -441,6 +441,55 @@ describe("BillingPage", () => {
     expect(mocks.isPlanAvailable).not.toHaveBeenCalled();
   });
 
+  it("sends an ended Chat Only plan to support instead of plan cards that Checkout would refuse", async () => {
+    setDirectActiveChatOnlyBilling();
+    mocks.from.mockImplementation((table: string) =>
+      queryThenable(
+        Promise.resolve({
+          data:
+            table === "subscriptions"
+              ? {
+                  plan: "chat_only",
+                  status: "canceled",
+                  current_period_end: "2026-09-01T12:00:00.000Z",
+                }
+              : null,
+        }),
+      ),
+    );
+
+    const html = renderToStaticMarkup(await BillingPage({}));
+
+    expect(html).toContain("Your Chat Only plan has ended");
+    expect(html).toContain('href="/support?category=billing"');
+    expect(html).not.toContain("Stripe billing action: checkout");
+    expect(html).not.toContain("Choose a plan to get started");
+  });
+
+  it("still offers plan cards after a texting plan ends", async () => {
+    setDirectActiveChatOnlyBilling();
+    mocks.isPlanAvailable.mockReturnValue(true);
+    mocks.from.mockImplementation((table: string) =>
+      queryThenable(
+        Promise.resolve({
+          data:
+            table === "subscriptions"
+              ? {
+                  plan: "sms_and_chat",
+                  status: "canceled",
+                  current_period_end: "2026-09-01T12:00:00.000Z",
+                }
+              : null,
+        }),
+      ),
+    );
+
+    const html = renderToStaticMarkup(await BillingPage({}));
+
+    expect(html).toContain("Stripe billing action: checkout");
+    expect(html).not.toContain("Your Chat Only plan has ended");
+  });
+
   it("shows the Chat Only 80% warning with an honest support action", async () => {
     setDirectActiveChatOnlyBilling();
     mocks.getCurrentAIReplyUsage.mockResolvedValue({

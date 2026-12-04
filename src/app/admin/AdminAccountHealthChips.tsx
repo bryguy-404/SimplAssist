@@ -11,6 +11,7 @@ import type {
   AdminHealthTone,
 } from "@/lib/admin/accountHealth";
 import type { AdminBusinessLifecycle } from "@/lib/admin/accountLifecycle";
+import { adminPlanName } from "@/lib/admin/planName";
 
 export type AdminAccountChipCategory =
   | "lifecycle"
@@ -213,21 +214,39 @@ function buildHealthDescriptors(
       }),
     );
   }
+  // One texting status. The carrier-approval chip covers everything up to
+  // approval; the number chip only adds something once the account is
+  // approved (it then names what still blocks texting) or when it reports a
+  // fault of its own.
+  const textingLive =
+    health.phone.state === "ready" && health.registration.state === "approved";
+  if (!textingLive) {
+    descriptors.push(
+      descriptor({
+        id: "health.a2p",
+        label: registration.label,
+        tone: registration.tone,
+        category: "pipeline",
+        rank: 20,
+      }),
+    );
+  }
+  if (
+    health.phone.state === "ready" ||
+    health.registration.state === "approved" ||
+    phone.tone === "danger"
+  ) {
+    descriptors.push(
+      descriptor({
+        id: "health.sms",
+        label: phone.label,
+        tone: phone.tone,
+        category: "pipeline",
+        rank: 10,
+      }),
+    );
+  }
   descriptors.push(
-    descriptor({
-      id: "health.sms",
-      label: phone.label,
-      tone: phone.tone,
-      category: "pipeline",
-      rank: 10,
-    }),
-    descriptor({
-      id: "health.a2p",
-      label: registration.label,
-      tone: registration.tone,
-      category: "pipeline",
-      rank: 20,
-    }),
     descriptor({
       id: "health.calendar",
       label: `Calendar: ${health.calendar.connected ? "connected" : "not connected"}`,
@@ -282,7 +301,7 @@ function buildListDescriptors(
     return [
       descriptor({
         id: "row.lifecycle.terminal",
-        label: "Terminally cleaned",
+        label: "Deleted",
         tone: "danger",
         category: "lifecycle",
         rank: 0,
@@ -291,35 +310,16 @@ function buildListDescriptors(
     ];
   }
 
-  const descriptors = [
-    descriptor({
-      id: "row.risk",
-      label: `Risk: ${account.riskReviewStatus ?? "not_started"}`,
-      tone: "neutral",
-      category: "pipeline",
-      rank: 0,
-    }),
-    descriptor({
-      id: "row.brand",
-      label: `Brand: ${account.brandStatus ?? "not submitted"}`,
-      tone: "neutral",
-      category: "pipeline",
-      rank: 1,
-    }),
-    descriptor({
-      id: "row.campaign",
-      label: `Campaign: ${account.campaignStatus ?? "not submitted"}`,
-      tone: "neutral",
-      category: "pipeline",
-      rank: 2,
-    }),
-  ];
+  // The raw risk, brand and campaign values used to appear here as three
+  // more chips. The single texting status above already says where the
+  // account stands, and the account page keeps the detail.
+  const descriptors: AdminAccountChipDescriptor[] = [];
 
   if (account.telnyxSubmissionDisabled) {
     descriptors.push(
       descriptor({
         id: "row.telnyx_submission_disabled",
-        label: "No Telnyx submit",
+        label: "Carrier registration on hold",
         tone: "danger",
         category: "pipeline",
         rank: 0,
@@ -330,7 +330,7 @@ function buildListDescriptors(
     descriptors.push(
       descriptor({
         id: "row.billing.pilot",
-        label: "Pilot",
+        label: "Free account (pilot)",
         tone: "neutral",
         category: "billing",
         rank: 10,
@@ -341,7 +341,7 @@ function buildListDescriptors(
     descriptors.push(
       descriptor({
         id: "row.billing.comped",
-        label: "Comped",
+        label: "Free account (comped)",
         tone: "neutral",
         category: "billing",
         rank: 20,
@@ -352,7 +352,7 @@ function buildListDescriptors(
     descriptors.push(
       descriptor({
         id: "row.billing.exempt",
-        label: "Billing exempt",
+        label: "Free account (exempt)",
         tone: "neutral",
         category: "billing",
         rank: 30,
@@ -455,16 +455,16 @@ function lifecyclePresentation(health: AdminAccountHealth): {
 } {
   switch (health.lifecycle.state) {
     case "live":
-      return { label: "Lifecycle: live", tone: "success" };
+      return { label: "Live", tone: "success" };
     case "onboarding":
       return {
         label: `Onboarding: ${health.lifecycle.onboardingStepLabel}`,
         tone: "info",
       };
     case "pending_deletion":
-      return { label: "Lifecycle: pending deletion", tone: "warning" };
+      return { label: "Pending deletion", tone: "warning" };
     case "terminal":
-      return { label: "Lifecycle: terminal", tone: "danger" };
+      return { label: "Deleted", tone: "danger" };
   }
 }
 
@@ -473,7 +473,7 @@ function billingLabel(health: AdminAccountHealth): string {
     return "Billing: not started · no subscription";
   }
   const plan = health.billing.plan
-    ? humanize(health.billing.plan)
+    ? adminPlanName(health.billing.plan)
     : "unresolved plan";
   const authority =
     health.billing.mode === "stripe"
@@ -508,20 +508,20 @@ function phonePresentation(health: AdminAccountHealth): {
 } {
   switch (health.phone.state) {
     case "ready":
-      return { label: "SMS: ready", tone: "success" };
+      return { label: "Texting: live", tone: "success" };
     case "blocked":
       return {
-        label: `SMS: ${blockReasonLabel(health.phone.blockReason)}`,
+        label: `Texting: ${blockReasonLabel(health.phone.blockReason)}`,
         tone:
           health.phone.blockReason === "assignment_failed"
             ? "danger"
             : "warning",
       };
     case "missing":
-      return { label: "SMS: no active phone", tone: "warning" };
+      return { label: "Texting: no phone number", tone: "warning" };
     case "ambiguous":
       return {
-        label: `SMS: ${health.phone.activeCount} active phones`,
+        label: `Texting: ${health.phone.activeCount} active phone numbers`,
         tone: "danger",
       };
   }
@@ -533,17 +533,21 @@ function registrationPresentation(health: AdminAccountHealth): {
 } {
   switch (health.registration.state) {
     case "approved":
-      return { label: "A2P: approved", tone: "success" };
+      return { label: "Texting approval: approved", tone: "success" };
     case "pending":
-      return { label: "A2P: pending", tone: "info" };
+      // "pending" also covers an account whose answers are waiting on the
+      // administrator, which is the one case that needs action here.
+      return health.registration.riskReviewStatus === "pending_review"
+        ? { label: "Texting approval: needs your review", tone: "warning" }
+        : { label: "Texting approval: with the carrier", tone: "info" };
     case "failed":
-      return { label: "A2P: submission failed", tone: "danger" };
+      return { label: "Texting approval: submission failed", tone: "danger" };
     case "blocked":
-      return { label: "A2P: risk blocked", tone: "danger" };
+      return { label: "Texting approval: needs your review", tone: "danger" };
     case "rejected":
-      return { label: "A2P: rejected", tone: "danger" };
+      return { label: "Texting approval: rejected by carrier", tone: "danger" };
     case "not_started":
-      return { label: "A2P: not started", tone: "neutral" };
+      return { label: "Texting approval: not started", tone: "neutral" };
   }
 }
 
@@ -599,11 +603,11 @@ function blockReasonLabel(
 ): string {
   if (!reason) return "blocked";
   return {
-    campaign_not_approved: "campaign not approved",
-    assignment_pending: "assignment pending",
-    assignment_failed: "assignment failed",
-    missing_messaging_profile: "messaging profile missing",
-    missing_phone_number: "no active phone",
+    campaign_not_approved: "waiting on carrier approval",
+    assignment_pending: "number being connected",
+    assignment_failed: "number failed to connect",
+    missing_messaging_profile: "messaging setup missing",
+    missing_phone_number: "no phone number",
   }[reason];
 }
 

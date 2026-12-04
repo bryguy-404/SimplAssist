@@ -2,16 +2,24 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
+  alertBlockedProviderCreate: vi.fn(),
+  alertRejectedProviderCreate: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/supabase/admin", () => ({
   supabaseAdmin: { from: mocks.from },
 }));
+vi.mock("./stuckIntentAlert", () => ({
+  alertBlockedProviderCreate: mocks.alertBlockedProviderCreate,
+  alertRejectedProviderCreate: mocks.alertRejectedProviderCreate,
+}));
 
+import { APIConnectionError, APIConnectionTimeoutError, APIError } from "telnyx";
 import {
   beginProviderCreateIntent,
   ProviderCreateReconciliationRequiredError,
+  releaseProviderCreateIntentIfRejected,
   resolveProviderCreateIntent,
   resolveProviderCreateIntentForPayload,
   resolveProviderCreateIntents,
@@ -63,8 +71,20 @@ function queueResults(...results: unknown[]) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.useRealTimers();
   chains.length = 0;
+  mocks.alertBlockedProviderCreate.mockResolvedValue(undefined);
+  mocks.alertRejectedProviderCreate.mockResolvedValue(undefined);
 });
+
+function providerResponseError(status: number, detail = "Name is invalid") {
+  return APIError.generate(
+    status,
+    { errors: [{ code: "10015", detail }] },
+    undefined,
+    new Headers()
+  );
+}
 
 describe("provider create intent fence", () => {
   it("persists and verifies the oldest intent before authorizing a provider create", async () => {
@@ -268,5 +288,224 @@ describe("provider create intent fence", () => {
         intentId: INTENT_ID,
       })
     ).rejects.toThrow("intent was not resolved");
+  });
+
+  describe("a Retry that meets an unresolved earlier attempt", () => {
+    const NOW = Date.parse("2026-12-03T18:00:00.000Z");
+    const WAIT_MS = 15 * 60_000;
+
+    it("alerts staff once it refuses, and says it never clears by itself when no wait applies", async () => {
+      vi.useFakeTimers({ now: NOW });
+      queueResults({
+        data: { id: INTENT_ID, created_at: "2026-12-01T00:00:00.000Z" },
+        error: null,
+      });
+
+      await expect(
+        beginProviderCreateIntent({
+          businessId: BUSINESS_ID,
+          spec: PHONE_SPEC,
+          rawPayload: { phoneNumber: PHONE_NUMBER },
+        })
+      ).rejects.toBeInstanceOf(ProviderCreateReconciliationRequiredError);
+
+      // A paid number order never passes a wait, however old the intent is.
+      expect(mocks.alertBlockedProviderCreate).toHaveBeenCalledWith({
+        businessId: BUSINESS_ID,
+        resourceType: "phone_number",
+        intentId: INTENT_ID,
+        clearsAt: null,
+      });
+      expect(mocks.from).toHaveBeenCalledTimes(1);
+      expect(chains[0].update).not.toHaveBeenCalled();
+    });
+
+    it("keeps refusing inside the wait and tells staff when it lifts", async () => {
+      vi.useFakeTimers({ now: NOW });
+      const startedAt = NOW - WAIT_MS + 60_000;
+      queueResults({
+        data: { id: INTENT_ID, created_at: new Date(startedAt).toISOString() },
+        error: null,
+      });
+
+      await expect(
+        beginProviderCreateIntent({
+          businessId: BUSINESS_ID,
+          spec: SPEC,
+          abandonUnresolvedAfterMs: WAIT_MS,
+        })
+      ).rejects.toBeInstanceOf(ProviderCreateReconciliationRequiredError);
+
+      expect(mocks.alertBlockedProviderCreate).toHaveBeenCalledWith({
+        businessId: BUSINESS_ID,
+        resourceType: "messaging_profile",
+        intentId: INTENT_ID,
+        clearsAt: startedAt + WAIT_MS,
+      });
+      expect(mocks.from).toHaveBeenCalledTimes(1);
+    });
+
+    it("retires an intent past the wait and authorizes exactly one fresh create", async () => {
+      vi.useFakeTimers({ now: NOW });
+      queueResults(
+        {
+          data: {
+            id: OTHER_INTENT_ID,
+            created_at: new Date(NOW - WAIT_MS).toISOString(),
+          },
+          error: null,
+        },
+        { error: null },
+        { data: { id: INTENT_ID }, error: null },
+        { data: { id: INTENT_ID }, error: null }
+      );
+
+      await expect(
+        beginProviderCreateIntent({
+          businessId: BUSINESS_ID,
+          spec: SPEC,
+          abandonUnresolvedAfterMs: WAIT_MS,
+        })
+      ).resolves.toBe(INTENT_ID);
+
+      expect(chains[1].update).toHaveBeenCalledWith(
+        expect.objectContaining({ status: "abandoned" })
+      );
+      expect(chains[1].eq).toHaveBeenCalledWith("id", OTHER_INTENT_ID);
+      expect(chains[1].eq).toHaveBeenCalledWith("status", "started");
+      expect(chains[2].insert).toHaveBeenCalledTimes(1);
+      expect(mocks.alertBlockedProviderCreate).not.toHaveBeenCalled();
+    });
+
+    it("fails closed when the stale intent cannot be retired", async () => {
+      vi.useFakeTimers({ now: NOW });
+      queueResults(
+        {
+          data: {
+            id: OTHER_INTENT_ID,
+            created_at: new Date(NOW - WAIT_MS - 1).toISOString(),
+          },
+          error: null,
+        },
+        { error: { message: "write unavailable" } }
+      );
+
+      await expect(
+        beginProviderCreateIntent({
+          businessId: BUSINESS_ID,
+          spec: SPEC,
+          abandonUnresolvedAfterMs: WAIT_MS,
+        })
+      ).rejects.toThrow("Could not retire stale messaging_profile create intent");
+
+      expect(mocks.from).toHaveBeenCalledTimes(2);
+    });
+
+    it("refuses when the intent's age cannot be read", async () => {
+      queueResults({ data: { id: INTENT_ID, created_at: null }, error: null });
+
+      await expect(
+        beginProviderCreateIntent({
+          businessId: BUSINESS_ID,
+          spec: SPEC,
+          abandonUnresolvedAfterMs: WAIT_MS,
+        })
+      ).rejects.toBeInstanceOf(ProviderCreateReconciliationRequiredError);
+
+      expect(mocks.from).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("releasing the fence after a failed provider create", () => {
+    it.each([400, 401, 402, 403, 404, 405, 422, 429])(
+      "releases on a definite HTTP %i refusal and alerts staff",
+      async (status) => {
+        queueResults({ data: { id: INTENT_ID }, error: null });
+
+        await expect(
+          releaseProviderCreateIntentIfRejected({
+            businessId: BUSINESS_ID,
+            spec: SPEC,
+            intentId: INTENT_ID,
+            providerError: providerResponseError(status),
+          })
+        ).resolves.toBe(true);
+
+        expect(chains[0].update).toHaveBeenCalledWith({
+          status: "rejected",
+          rejection_reason: `HTTP ${status}: Name is invalid`,
+        });
+        expect(chains[0].eq).toHaveBeenCalledWith("id", INTENT_ID);
+        expect(chains[0].eq).toHaveBeenCalledWith("business_id", BUSINESS_ID);
+        expect(chains[0].eq).toHaveBeenCalledWith("status", "started");
+        expect(mocks.alertRejectedProviderCreate).toHaveBeenCalledWith({
+          businessId: BUSINESS_ID,
+          eventType: SPEC.eventType,
+          resourceType: "messaging_profile",
+          intentId: INTENT_ID,
+          reason: `HTTP ${status}: Name is invalid`,
+        });
+      }
+    );
+
+    it.each([
+      ["a request timeout answer", () => providerResponseError(408)],
+      ["a conflict", () => providerResponseError(409)],
+      ["a server error", () => providerResponseError(500)],
+      ["a gateway error", () => providerResponseError(502)],
+      ["a dropped connection", () => new APIConnectionError({ message: "reset" })],
+      ["a client timeout", () => new APIConnectionTimeoutError()],
+      ["a response the app could not use", () => new Error("invalid id")],
+      [
+        "a look-alike object that is not a provider response",
+        () => ({ status: 422, error: { errors: [] } }),
+      ],
+    ])("keeps the fence on %s", async (_label, makeError) => {
+      queueResults({ data: { id: INTENT_ID }, error: null });
+
+      await expect(
+        releaseProviderCreateIntentIfRejected({
+          businessId: BUSINESS_ID,
+          spec: SPEC,
+          intentId: INTENT_ID,
+          providerError: makeError(),
+        })
+      ).resolves.toBe(false);
+
+      expect(mocks.from).not.toHaveBeenCalled();
+      expect(mocks.alertRejectedProviderCreate).not.toHaveBeenCalled();
+    });
+
+    it("stays quiet when another attempt already settled the intent", async () => {
+      queueResults({ data: null, error: null });
+
+      await expect(
+        releaseProviderCreateIntentIfRejected({
+          businessId: BUSINESS_ID,
+          spec: SPEC,
+          intentId: INTENT_ID,
+          providerError: providerResponseError(422),
+        })
+      ).resolves.toBe(false);
+
+      expect(mocks.alertRejectedProviderCreate).not.toHaveBeenCalled();
+    });
+
+    it("leaves the fence in place, without throwing, when the release cannot be saved", async () => {
+      queueResults({ data: null, error: { message: "write unavailable" } });
+      const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      await expect(
+        releaseProviderCreateIntentIfRejected({
+          businessId: BUSINESS_ID,
+          spec: SPEC,
+          intentId: INTENT_ID,
+          providerError: providerResponseError(422),
+        })
+      ).resolves.toBe(false);
+
+      expect(mocks.alertRejectedProviderCreate).not.toHaveBeenCalled();
+      errorLog.mockRestore();
+    });
   });
 });

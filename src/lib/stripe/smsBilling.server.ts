@@ -139,7 +139,18 @@ export async function createSmsCheckout(args: { agreementId?: string; businessId
     quote: { successUrl: args.successUrl, cancelUrl: args.cancelUrl, mode: args.mode, setupFeeCents: args.setupFeePriceId ? SETUP_FEE_CENTS : 0,
       ...(giftPromotionCodeId ? { promotionCodeId: giftPromotionCodeId } : {}) },
   } };
-  let op = await rpcOperation("acquire_sms_billing_operation", request);
+  let op: SmsBillingOperation;
+  try { op = await rpcOperation("acquire_sms_billing_operation", request); }
+  catch (error) {
+    if (!(error instanceof SmsBillingError) || error.code !== "sms_billing_operation_in_progress") throw error;
+    // The customer left an earlier Checkout unfinished and has now asked for a
+    // different plan (or the same plan from another page). Close that Checkout
+    // at Stripe first, then start the new one. One attempt per request: a
+    // second conflict is reported, never looped.
+    const resolution = await supersedeAbandonedSmsCheckout(args.businessId, error);
+    if (resolution) return resolution;
+    op = await rpcOperation("acquire_sms_billing_operation", request);
+  }
   if (op.setup_fee_price_id && args.setupFeePriceId && op.setup_fee_price_id !== args.setupFeePriceId) {
     const resolution = await expireSupersededSetupCheckout(op);
     if (resolution) return resolution;
@@ -203,6 +214,27 @@ async function materializeSmsCheckout(original: SmsBillingOperation): Promise<St
   // Return customer identity acquired above to the caller's binding check.
   original.stripe_customer_id = op.stripe_customer_id;
   return session;
+}
+/**
+ * Releases the account's unfinished initial Checkout so a different one can
+ * start. Returns a URL only when that earlier Checkout turned out to be paid.
+ *
+ * Two payable Sessions never coexist: the earlier Session must be observed
+ * `expired` at Stripe (or never have been confirmed at all) before its
+ * operation is closed, and only a closed operation lets the next one open. If
+ * Stripe still reports it open, this throws and nothing new is created.
+ * Plan changes on a live subscription are not Checkouts and are left alone.
+ */
+async function supersedeAbandonedSmsCheckout(businessId: string, conflict: SmsBillingError): Promise<string | null> {
+  const { data, error } = await supabaseAdmin.from("sms_billing_operations").select("*").eq("business_id", businessId)
+    .in("state", ["prepared", "confirming", "pending", "scheduled"]).maybeSingle();
+  if (error) throw new SmsBillingError("sms_billing_unavailable", 503);
+  // It closed between the two reads: the caller simply acquires again.
+  if (!data) return null;
+  const open = operationSchema.safeParse(data);
+  if (!open.success) throw new SmsBillingError("sms_billing_invalid_state", 503);
+  if (open.data.kind !== "checkout" || open.data.source_plan === "chat_only") throw conflict;
+  return expireSupersededSetupCheckout(open.data);
 }
 async function expireSupersededSetupCheckout(original: SmsBillingOperation): Promise<string | null> {
   let op = original;

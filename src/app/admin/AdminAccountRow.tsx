@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { getAdminBusinessLifecycle } from "@/lib/admin/accountLifecycle";
+import { adminPlanName } from "@/lib/admin/planName";
 import { isSubscriptionPlan } from "@/lib/billing/features";
-import { getPlanPresentation } from "@/lib/billing/planPresentation";
-import { SUBSCRIPTION_PLANS } from "@/lib/stripe/config";
+import { formatPhoneForDisplay } from "@/lib/phone/display";
 import type { AdminAccountHealth } from "@/lib/admin/accountHealth";
 import { body } from "@/lib/theme-v2/theme";
 import type {
@@ -23,6 +23,10 @@ export type AdminAccountBusinessRow = {
   name: string;
   website_url: string | null;
   business_type: string | null;
+  /** Contact email the business gave at signup, when there is one. */
+  email?: string | null;
+  /** The business's active texting number, when exactly one is assigned. */
+  phone_number?: string | null;
   a2p_risk_review_status: A2pRiskReviewStatus | null;
   a2p_risk_review_message: string | null;
   onboarding_registration_status: string | null;
@@ -78,11 +82,11 @@ export function AdminAccountRow({
     : 0;
   const included = usage?.included_sms_parts ?? 0;
   const usagePercent = included > 0 ? Math.round((used / included) * 100) : 0;
-  const revenue = subscription?.plan
-    ? SUBSCRIPTION_PLANS[subscription.plan].price
-    : 0;
-  const estimatedSmsCost = used * 0.01;
-  const roughMargin = revenue - estimatedSmsCost - 10;
+  const contactLine = [
+    business.email?.trim() || null,
+    business.phone_number ? formatPhoneForDisplay(business.phone_number) : null,
+    business.created_at ? `Joined ${formatJoined(business.created_at)}` : null,
+  ].filter((part): part is string => Boolean(part));
 
   return (
     <div className="border-b border-[#f0e9de] px-4 py-4 last:border-b-0 dark:border-white/[0.08]">
@@ -97,6 +101,11 @@ export function AdminAccountRow({
               {business.website_url ?? "No website"} ·{" "}
               {business.business_type ?? "unknown"}
             </p>
+            {contactLine.length > 0 ? (
+              <p className="mt-0.5 text-xs text-stone-500 dark:text-[#bdbdbf]">
+                {contactLine.join(" · ")}
+              </p>
+            ) : null}
           </Link>
           <AdminAccountHealthChips
             health={lifecycle === "terminal" ? null : health}
@@ -115,18 +124,15 @@ export function AdminAccountRow({
         </div>
         {lifecycle === "terminal" ? (
           <div className={`text-sm ${body} md:text-right`}>
-            <p>Read-only retained tombstone</p>
+            <p>Deleted. Kept as a read-only record.</p>
           </div>
         ) : (
           <div className={`text-sm ${body} md:text-right`}>
             <BillingLine business={business} subscription={subscription} />
             <p>
-              {used.toLocaleString()} / {included.toLocaleString()} SMS parts (
+              {used.toLocaleString()} / {included.toLocaleString()} texts used (
               {usagePercent}%)
             </p>
-            {business.billing_mode === "stripe" ? (
-              <p>Rough margin: ${roughMargin.toFixed(2)}</p>
-            ) : null}
           </div>
         )}
       </div>
@@ -144,8 +150,8 @@ function BillingLine({
   if (business.billing_mode === "stripe") {
     return (
       <p>
-        {subscription?.plan ?? "no plan"} ·{" "}
-        {subscription?.status ?? "no subscription"}
+        {subscription?.plan ? adminPlanName(subscription.plan) : "No plan"} ·{" "}
+        {subscription?.status?.replaceAll("_", " ") ?? "no subscription"}
       </p>
     );
   }
@@ -168,10 +174,19 @@ function BillingLine({
     );
   }
 
-  const plan = getPlanPresentation(business.partner_plan, partnerName);
   return (
     <p>
-      {partnerName} · {plan.name} · {business.billing_mode}
+      {partnerName} · {adminPlanName(business.partner_plan)} ·{" "}
+      {business.billing_mode}
     </p>
   );
+}
+
+function formatJoined(value: string): string {
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp)) return "date unknown";
+  return new Intl.DateTimeFormat("en-US", {
+    dateStyle: "medium",
+    timeZone: "UTC",
+  }).format(new Date(timestamp));
 }

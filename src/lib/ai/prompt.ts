@@ -473,6 +473,12 @@ export function buildConversationMessages(
   const recent = history.slice(-20);
 
   for (const msg of recent) {
+    // The model provider rejects the whole request when any message is blank
+    // (for example an older photo-only text saved with no caption). One blank
+    // row must never take the assistant offline for the rest of the thread.
+    if (typeof msg.content !== "string" || msg.content.trim().length === 0) {
+      continue;
+    }
     if (msg.role === "customer") {
       messages.push({ role: "user", content: msg.content });
     } else if (msg.role === "assistant") {

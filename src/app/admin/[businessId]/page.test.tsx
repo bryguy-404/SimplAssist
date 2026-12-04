@@ -538,7 +538,11 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
     expect(html.indexOf("ADMIN_SERVICE_CONTROLS")).toBeLessThan(
       html.indexOf("Account activity"),
     );
-    expect(html).toContain("Pre-submission risk screen");
+    expect(html).toContain(">Texting review</h2>");
+    expect(html).toContain("Reviewed details still current");
+    expect(html).toContain(">Free access and limits</h2>");
+    expect(html).not.toContain("Pre-submission risk screen");
+    expect(html).not.toContain("Billing Flags");
     expect(html).not.toContain("A2P Review");
     expect(html).not.toContain(">Registration</h2>");
     expect(html).toMatch(
@@ -788,8 +792,9 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
     expect(mocks.buildRisk).not.toHaveBeenCalled();
     expect(mocks.hashRisk).not.toHaveBeenCalled();
     expect(mocks.getExistingBrand).not.toHaveBeenCalled();
-    expect(html).toContain("Terminally cleaned account");
-    expect(html).toContain("This retained tombstone is read-only");
+    expect(html).toContain(">Deleted account</h2>");
+    expect(html).not.toContain("Terminally cleaned account");
+    expect(html).toContain("This deleted account is kept as a read-only record.");
     expect(html).not.toContain("Danger Zone");
     expect(html).not.toContain("A2P Review");
     expect(html).not.toContain("ADMIN_FLAG_FORM");

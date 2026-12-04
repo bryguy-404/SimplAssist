@@ -8,6 +8,8 @@ import {
 } from "@/lib/messaging/idempotency";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { sendMissedCallSMS } from "@/lib/messaging/missed-call";
+import { sendVoicemailLeftEmail } from "@/lib/email/ownerAlerts";
+import { saveVoicemailRecording } from "@/lib/voice/voicemail.server";
 import { captureCallScreening, finishCallScreening } from "@/lib/call-screening/calls.server";
 import {
   buildSmsComplianceCopy,
@@ -32,7 +34,8 @@ import { hasCustomerVoiceRoutingConfiguration, isCustomerVoiceRolloutEnabledForB
 //   call.playback.ended -> speak greeting after voicemail ringback
 //   call.bridged        -> mark a forwarding attempt connected
 //   call.speak.ended    -> start recording
-//   call.recording.saved -> hangup + trigger missed-call SMS
+//   call.recording.saved -> hangup + trigger missed-call SMS, then keep the
+//                           voicemail for playback and email the owner
 //   call.recording.error -> log + still trigger missed-call SMS so customer hears back
 //   call.hangup         -> forwarding fallback or terminal log
 //
@@ -164,6 +167,8 @@ export async function POST(request: NextRequest) {
       if (await handlePilotEvent(pilotRoutingDependencies(), eventType ?? "", payload, true, {
         eventId, occurredAt: eventData?.occurred_at,
       })) {
+        if (eventType === "call.recording.saved")
+          await recordVoicemail(payload, eventData?.occurred_at);
         return new NextResponse("OK", { status: 200 });
       }
     } catch (error) {
@@ -187,6 +192,9 @@ export async function POST(request: NextRequest) {
         break;
       case "call.recording.saved":
         await handleRecordingSaved(payload);
+        // Only after the follow-up succeeded, so a redelivered event that is
+        // retrying a failed text never produces a second owner notice.
+        await recordVoicemail(payload, eventData?.occurred_at);
         break;
       case "call.recording.error":
         await handleRecordingError(payload);
@@ -1095,12 +1103,11 @@ async function handleRecordingSaved(payload: Record<string, unknown>) {
     return;
   }
 
-  // Voicemail recording URL is NOT persisted to the database in this migration —
-  // it's logged only. Persisting voicemails (so they're surfaced in the dashboard)
-  // is tracked as future work outside this migration.
+  // The voicemail itself is kept by recordVoicemail once this follow-up has
+  // succeeded. Provider recording links are short-lived credentials and are
+  // deliberately never logged or stored.
   console.log(
-    `[messaging:voice] call.recording.saved (not persisted) from=${state.from} businessId=${state.businessId} urls=`,
-    payload.recording_urls
+    `[messaging:voice] call.recording.saved from=${state.from} businessId=${state.businessId}`
   );
 
   // Hangup is a best-effort cleanup. The caller has typically already hung up by
@@ -1128,6 +1135,88 @@ async function handleRecordingSaved(payload: Record<string, unknown>) {
     voicemailMetricSourceId(payload, state.callControlId),
     { sourceCallControlId: state.callControlId, screeningExpected: state.screeningTracked, inboxOrigin: "voicemail" }
   );
+}
+
+// Callers who hang up at the tone still produce a recording event. Anything
+// shorter than this is not a message worth an email.
+const MIN_VOICEMAIL_SECONDS = 3;
+
+function voicemailRecordingSeconds(
+  payload: Record<string, unknown>,
+): number | null {
+  const started = Date.parse(String(payload.recording_started_at ?? ""));
+  const ended = Date.parse(String(payload.recording_ended_at ?? ""));
+  if (!Number.isFinite(started) || !Number.isFinite(ended) || ended < started)
+    return null;
+  return (ended - started) / 1000;
+}
+
+/**
+ * A caller left a voicemail: keep it so the owner can play it back, then tell
+ * the owner by email. Without this nobody learns that a message was left
+ * (and, with text backup off, that the caller rang at all).
+ *
+ * Best-effort throughout. Saving is bounded to a few seconds and the email is
+ * not awaited, so neither can fail the webhook or noticeably delay its
+ * acknowledgement.
+ */
+async function recordVoicemail(
+  payload: Record<string, unknown>,
+  occurredAt: string | undefined,
+): Promise<void> {
+  try {
+    const state = decodeState(payload.client_state as string | undefined);
+    // Only the voicemail flow carries the caller and business name in its
+    // state. Recordings of AI-answered calls use a different state and are
+    // not voicemails.
+    if (
+      !state ||
+      typeof state.businessId !== "string" ||
+      typeof state.from !== "string" ||
+      typeof state.businessName !== "string"
+    )
+      return;
+    const durationSeconds = voicemailRecordingSeconds(payload);
+    if (durationSeconds !== null && durationSeconds < MIN_VOICEMAIL_SECONDS)
+      return;
+    const recordedAt =
+      typeof payload.recording_ended_at === "string"
+        ? payload.recording_ended_at
+        : (occurredAt ?? new Date().toISOString());
+    const recordingId = payload.recording_id;
+    const callSessionId =
+      typeof payload.call_session_id === "string" && payload.call_session_id
+        ? payload.call_session_id
+        : state.callSessionId;
+    // Playback re-checks the recording against this exact call, so a
+    // voicemail without both call identifiers could never be played.
+    const recordingSaved =
+      typeof recordingId === "string" &&
+      recordingId.length > 0 &&
+      typeof state.callControlId === "string" &&
+      state.callControlId.length > 0 &&
+      typeof callSessionId === "string" &&
+      callSessionId.length > 0
+        ? await saveVoicemailRecording({
+            businessId: state.businessId,
+            callerPhone: state.from,
+            recordingId,
+            callControlId: state.callControlId,
+            callSessionId,
+            durationSeconds,
+            recordedAt,
+          })
+        : false;
+    void sendVoicemailLeftEmail({
+      businessId: state.businessId,
+      callerPhone: state.from,
+      durationSeconds,
+      occurredAt: recordedAt,
+      ...(recordingSaved ? { recordingSaved: true } : {}),
+    }).catch(() => {});
+  } catch {
+    // Never let a voicemail or notification problem affect call handling.
+  }
 }
 
 async function handleRecordingError(payload: Record<string, unknown>) {

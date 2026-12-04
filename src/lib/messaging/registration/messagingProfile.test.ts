@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   from: vi.fn(),
   appendRegistrationEvent: vi.fn(),
   beginProviderCreateIntent: vi.fn(),
+  releaseProviderCreateIntentIfRejected: vi.fn(),
   resolveProviderCreateIntents: vi.fn(),
 }));
 
@@ -29,6 +30,8 @@ vi.mock("./audit", () => ({
 }));
 vi.mock("./providerCreateIntent", () => ({
   beginProviderCreateIntent: mocks.beginProviderCreateIntent,
+  releaseProviderCreateIntentIfRejected:
+    mocks.releaseProviderCreateIntentIfRejected,
   resolveProviderCreateIntents: mocks.resolveProviderCreateIntents,
 }));
 
@@ -103,6 +106,7 @@ beforeEach(() => {
   vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://app.example.test/");
   setProfiles([]);
   mocks.beginProviderCreateIntent.mockResolvedValue(INTENT_ID);
+  mocks.releaseProviderCreateIntentIfRejected.mockResolvedValue(false);
   mocks.resolveProviderCreateIntents.mockResolvedValue(undefined);
   mocks.appendRegistrationEvent.mockResolvedValue(undefined);
   mocks.create.mockResolvedValue({ data: { id: PROFILE_ID } });
@@ -128,6 +132,9 @@ describe("createMessagingProfile recover-before-create", () => {
         eventType: "messaging_profile_create_intent",
         resourceType: "messaging_profile",
       },
+      // Only an intent older than this may be retired, and only because the
+      // provider lookup ran first and found nothing.
+      abandonUnresolvedAfterMs: 15 * 60_000,
     });
     expect(mocks.create).toHaveBeenCalledWith(
       {
@@ -421,5 +428,44 @@ describe("createMessagingProfile recover-before-create", () => {
     );
 
     expect(mocks.create).not.toHaveBeenCalled();
+  });
+  it("hands a failed provider POST to the intent release and rethrows it", async () => {
+    queueResults(
+      { data: business, error: null },
+      { data: { telnyx_messaging_profile_id: null }, error: null }
+    );
+    const providerError = new Error("provider refused");
+    mocks.create.mockRejectedValue(providerError);
+
+    await expect(createMessagingProfile(BUSINESS_ID)).rejects.toBe(providerError);
+
+    // The release helper alone decides whether the refusal was definite;
+    // this module must pass it the exact intent and the untouched error.
+    expect(mocks.releaseProviderCreateIntentIfRejected).toHaveBeenCalledTimes(1);
+    expect(mocks.releaseProviderCreateIntentIfRejected).toHaveBeenCalledWith({
+      businessId: BUSINESS_ID,
+      spec: {
+        eventType: "messaging_profile_create_intent",
+        resourceType: "messaging_profile",
+      },
+      intentId: INTENT_ID,
+      providerError,
+    });
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveProviderCreateIntents).not.toHaveBeenCalled();
+  });
+
+  it("does not release the intent when the provider POST succeeded but its id was unusable", async () => {
+    queueResults(
+      { data: business, error: null },
+      { data: { telnyx_messaging_profile_id: null }, error: null }
+    );
+    mocks.create.mockResolvedValue({ data: { id: "not-a-provider-id" } });
+
+    await expect(createMessagingProfile(BUSINESS_ID)).rejects.toThrow("invalid id");
+
+    // Something may exist at Telnyx, so the fence must stay.
+    expect(mocks.releaseProviderCreateIntentIfRejected).not.toHaveBeenCalled();
+    expect(mocks.resolveProviderCreateIntents).not.toHaveBeenCalled();
   });
 });

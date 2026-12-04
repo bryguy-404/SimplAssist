@@ -183,6 +183,61 @@ export function extractRejectionReason(
   return null;
 }
 
+/**
+ * Rejection text for a campaign read back from Telnyx's retrieve endpoint.
+ * Unlike a webhook payload, the retrieved object carries the campaign's own
+ * `description` (the customer's use-case text), so that key must never be
+ * read as the carrier's reason here.
+ */
+export function extractRetrievedCampaignRejectionReason(
+  remoteCampaign: unknown
+): string | null {
+  if (typeof remoteCampaign !== "object" || remoteCampaign === null) {
+    return null;
+  }
+  const payload = remoteCampaign as Record<string, unknown>;
+  const failureReasons = payload.failureReasons;
+  if (typeof failureReasons === "string" && failureReasons.trim()) {
+    return failureReasons.trim();
+  }
+  if (Array.isArray(failureReasons)) {
+    const reasons = failureReasons
+      .filter(
+        (reason): reason is string =>
+          typeof reason === "string" && reason.trim().length > 0
+      )
+      .map((reason) => reason.trim());
+    if (reasons.length > 0) return reasons.join("; ");
+  }
+
+  const direct = pickString(payload, [
+    "rejectionReason",
+    "rejection_reason",
+    "failureReason",
+    "failure_reason",
+    "reason",
+  ]);
+  if (direct) return direct.trim();
+
+  const errors = payload.errors;
+  if (Array.isArray(errors)) {
+    for (const error of errors) {
+      if (typeof error === "string" && error.trim()) {
+        return error.trim();
+      }
+      if (typeof error !== "object" || error === null) continue;
+      const reason = pickString(error as Record<string, unknown>, [
+        "detail",
+        "message",
+        "title",
+        "description",
+      ]);
+      if (reason) return reason.trim();
+    }
+  }
+  return null;
+}
+
 function pickString(
   obj: Record<string, unknown>,
   keys: string[]

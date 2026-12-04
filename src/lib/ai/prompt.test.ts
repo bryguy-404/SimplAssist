@@ -12,6 +12,7 @@ import { KNOWLEDGE_GAP_SIGNAL } from "./knowledgeGapSignal";
 import {
   APPROVED_KNOWLEDGE_CHAR_BUDGET,
   APPROVED_KNOWLEDGE_ITEM_LIMIT,
+  buildConversationMessages,
   buildSystemPrompt,
   selectApprovedKnowledge,
 } from "./prompt";
@@ -1142,3 +1143,35 @@ describe.each(CHANNEL_CASES)(
     });
   }
 );
+
+describe("buildConversationMessages", () => {
+  function message(role: string, content: string) {
+    return { role, content } as unknown as Parameters<
+      typeof buildConversationMessages
+    >[0][number];
+  }
+
+  it("drops blank messages so one empty row cannot fail the whole request", () => {
+    expect(
+      buildConversationMessages([
+        message("customer", "Do you fix water heaters?"),
+        message("assistant", "Yes, we do."),
+        message("customer", ""),
+        message("customer", "   "),
+        message("assistant", "I can't process images yet."),
+        message("customer", "Can you come Friday?"),
+      ]),
+    ).toEqual([
+      { role: "user", content: "Do you fix water heaters?" },
+      { role: "assistant", content: "Yes, we do." },
+      { role: "assistant", content: "I can't process images yet." },
+      { role: "user", content: "Can you come Friday?" },
+    ]);
+  });
+
+  it("keeps the photo marker so the assistant knows an attachment was sent", () => {
+    expect(
+      buildConversationMessages([message("customer", "[Photo or attachment]")]),
+    ).toEqual([{ role: "user", content: "[Photo or attachment]" }]);
+  });
+});

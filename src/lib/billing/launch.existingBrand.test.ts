@@ -123,6 +123,7 @@ vi.mock("@/lib/messaging/registration/providerCreateIntent", () => ({
     mocks.readProviderCreateIntentForPayload,
 }));
 vi.mock("@/lib/messaging/registration", () => ({
+  assertSignupLinkReadyForFiling: vi.fn(),
   registerBrand: mocks.registerBrand,
   registerCampaign: mocks.registerCampaign,
   createMessagingProfile: mocks.createMessagingProfile,

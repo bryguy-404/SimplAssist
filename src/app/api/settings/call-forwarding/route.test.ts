@@ -11,6 +11,10 @@ const mocks = vi.hoisted(() => ({
   phoneBusinessEq: vi.fn(),
   phoneActiveEq: vi.fn(),
   phoneMaybeSingle: vi.fn(),
+  destinationSelect: vi.fn(),
+  destinationEq: vi.fn(),
+  destinationLimit: vi.fn(),
+  destinationMaybeSingle: vi.fn(),
   businessUpdate: vi.fn(),
   businessUpdateEq: vi.fn(),
   businessUpdateSelect: vi.fn(),
@@ -39,7 +43,10 @@ const FORWARD_TO_NUMBER = "+13175550123";
 const SIMPLASSIST_NUMBER = "+13175550999";
 const RESOLVED_AT = "2026-07-19T16:30:00.000Z";
 
+const OTHER_SIMPLASSIST_NUMBER = "+13175550888";
+
 let businessFromCalls = 0;
+let phoneFromCalls = 0;
 
 const businessLookupChain = {
   select: mocks.businessSelect,
@@ -51,6 +58,14 @@ const phoneLookupChain = {
   select: mocks.phoneSelect,
   eq: vi.fn(),
   maybeSingle: mocks.phoneMaybeSingle,
+};
+
+// Second phone_numbers read: is the destination ANY active SimplAssist number?
+const destinationLookupChain = {
+  select: mocks.destinationSelect,
+  eq: mocks.destinationEq,
+  limit: mocks.destinationLimit,
+  maybeSingle: mocks.destinationMaybeSingle,
 };
 
 const businessUpdateChain = {
@@ -119,6 +134,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date(RESOLVED_AT));
   vi.spyOn(console, "error").mockImplementation(() => {});
   businessFromCalls = 0;
+  phoneFromCalls = 0;
 
   mocks.getUser.mockResolvedValue({
     data: { user: { id: USER_ID } },
@@ -143,6 +159,11 @@ beforeEach(() => {
     return phoneLookupChain;
   });
 
+  mocks.destinationSelect.mockReturnValue(destinationLookupChain);
+  mocks.destinationEq.mockReturnValue(destinationLookupChain);
+  mocks.destinationLimit.mockReturnValue(destinationLookupChain);
+  mocks.destinationMaybeSingle.mockResolvedValue({ data: null, error: null });
+
   mocks.businessUpdate.mockReturnValue(businessUpdateChain);
   mocks.businessUpdateEq.mockReturnValue(businessUpdateChain);
   mocks.businessUpdateSelect.mockReturnValue(businessUpdateChain);
@@ -155,7 +176,8 @@ beforeEach(() => {
         : businessUpdateChain;
     }
     if (table === "phone_numbers") {
-      return phoneLookupChain;
+      phoneFromCalls += 1;
+      return phoneFromCalls === 1 ? phoneLookupChain : destinationLookupChain;
     }
     throw new Error(`Unexpected table: ${table}`);
   });
@@ -496,5 +518,131 @@ describe("POST /api/settings/call-forwarding", () => {
     expect(await response.json()).toEqual({
       error: "Failed to save call forwarding settings",
     });
+  });
+
+  it("rejects another account's SimplAssist number as the destination", async () => {
+    mocks.destinationMaybeSingle.mockResolvedValue({
+      data: { id: "another-account-number" },
+      error: null,
+    });
+
+    const response = await POST(
+      makeRequest({ enabled: true, forwardToNumber: OTHER_SIMPLASSIST_NUMBER })
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error:
+        "That number is a SimplAssist number. Calls can only be forwarded to a regular phone, like your cell or office line",
+      field: "forwardToNumber",
+    });
+    // Looked up across every account, among active numbers only.
+    expect(mocks.destinationEq).toHaveBeenCalledWith(
+      "phone_number",
+      OTHER_SIMPLASSIST_NUMBER
+    );
+    expect(mocks.destinationEq).toHaveBeenCalledWith("is_active", true);
+    expect(mocks.destinationEq).not.toHaveBeenCalledWith(
+      "business_id",
+      expect.anything()
+    );
+    expect(mocks.businessUpdate).not.toHaveBeenCalled();
+  });
+
+  it("rejects saving another SimplAssist number even while forwarding stays off", async () => {
+    mocks.destinationMaybeSingle.mockResolvedValue({
+      data: { id: "another-account-number" },
+      error: null,
+    });
+
+    const response = await POST(
+      makeRequest({ forwardToNumber: OTHER_SIMPLASSIST_NUMBER })
+    );
+
+    expect(response.status).toBe(400);
+    expect(mocks.businessUpdate).not.toHaveBeenCalled();
+  });
+
+  it("catches an already-saved SimplAssist destination when forwarding is switched on", async () => {
+    setBusiness({ forward_to_number: OTHER_SIMPLASSIST_NUMBER });
+    mocks.destinationMaybeSingle.mockResolvedValue({
+      data: { id: "another-account-number" },
+      error: null,
+    });
+
+    const response = await POST(makeRequest({ enabled: true }));
+
+    expect(response.status).toBe(400);
+    expect(mocks.destinationEq).toHaveBeenCalledWith(
+      "phone_number",
+      OTHER_SIMPLASSIST_NUMBER
+    );
+    expect(mocks.businessUpdate).not.toHaveBeenCalled();
+  });
+
+  it("saves an ordinary number after checking it is not a SimplAssist number", async () => {
+    setUpdatedBusiness(true, FORWARD_TO_NUMBER);
+
+    const response = await POST(
+      makeRequest({ enabled: true, forwardToNumber: FORWARD_TO_NUMBER })
+    );
+
+    expect(response.status).toBe(200);
+    expect(mocks.destinationEq).toHaveBeenCalledWith(
+      "phone_number",
+      FORWARD_TO_NUMBER
+    );
+    expect(mocks.businessUpdate).toHaveBeenCalledOnce();
+  });
+
+  it("refuses to save when the destination check cannot be completed", async () => {
+    mocks.destinationMaybeSingle.mockResolvedValue({
+      data: null,
+      error: { message: "database unavailable" },
+    });
+
+    const response = await POST(
+      makeRequest({ enabled: true, forwardToNumber: FORWARD_TO_NUMBER })
+    );
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      error: "Failed to validate call forwarding settings",
+    });
+    expect(mocks.businessUpdate).not.toHaveBeenCalled();
+  });
+
+  it("can always switch forwarding off, with no destination check", async () => {
+    setBusiness({
+      call_forwarding_enabled: true,
+      forward_to_number: OTHER_SIMPLASSIST_NUMBER,
+    });
+    mocks.destinationMaybeSingle.mockResolvedValue({
+      data: { id: "another-account-number" },
+      error: null,
+    });
+    setUpdatedBusiness(false, OTHER_SIMPLASSIST_NUMBER);
+
+    const response = await POST(makeRequest({ enabled: false }));
+
+    expect(response.status).toBe(200);
+    expect(mocks.destinationSelect).not.toHaveBeenCalled();
+    expect(mocks.businessUpdate).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the clearer message for the account's own number", async () => {
+    setBusiness({ forward_to_number: SIMPLASSIST_NUMBER });
+    mocks.destinationMaybeSingle.mockResolvedValue({
+      data: { id: "own-number" },
+      error: null,
+    });
+
+    const response = await POST(makeRequest({ enabled: true }));
+
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toBe(
+      "Forward-to number cannot be your SimplAssist number"
+    );
+    expect(mocks.destinationSelect).not.toHaveBeenCalled();
   });
 });

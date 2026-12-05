@@ -32,13 +32,50 @@ const mocks = vi.hoisted(() => ({
   recordOutboundSmsUsage: vi.fn(),
   buildAiConversationSourceKey: vi.fn(),
   recordBusinessMetricEventBestEffort: vi.fn(),
+  enqueueAiReplyJob: vi.fn(),
+  startAiReplyJob: vi.fn(),
+  claimDueAiReplyJobs: vi.fn(),
+  heartbeatAiReplyJob: vi.fn(),
+  finishAiReplyJob: vi.fn(),
+  releaseAiReplyJob: vi.fn(),
+  noteAiReplyJobSendKey: vi.fn(),
+  takeUnreportedAiReplyJobFailures: vi.fn(),
 }));
 
-vi.mock("@/lib/messaging/tenantSmsSend.server", () => ({
-  sendTenantSms: mocks.send,
-  processTenantSmsInbound: mocks.processTenantSmsInbound,
-  reconcileTenantSmsReceipt: mocks.reconcileTenantSmsReceipt,
-}));
+vi.mock("@/lib/messaging/tenantSmsSend.server", () => {
+  class TenantSmsSendError extends Error {
+    constructor(
+      readonly reason: string,
+      readonly outcome: "not_sent" | "uncertain",
+    ) {
+      super(`SMS send ${outcome}: ${reason}`);
+      this.name = "TenantSmsSendError";
+    }
+  }
+  return {
+    TenantSmsSendError,
+    tenantSmsFingerprint: () => "fingerprint",
+    sendTenantSms: mocks.send,
+    processTenantSmsInbound: mocks.processTenantSmsInbound,
+    reconcileTenantSmsReceipt: mocks.reconcileTenantSmsReceipt,
+  };
+});
+// The job list is a database table. The reply logic and its runner are real.
+vi.mock("@/lib/messaging/aiReplyJobs.server", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/messaging/aiReplyJobs.server")>();
+  return {
+    enqueueAiReplyJob: mocks.enqueueAiReplyJob,
+    startAiReplyJob: mocks.startAiReplyJob,
+    claimDueAiReplyJobs: mocks.claimDueAiReplyJobs,
+    heartbeatAiReplyJob: mocks.heartbeatAiReplyJob,
+    finishAiReplyJob: mocks.finishAiReplyJob,
+    releaseAiReplyJob: mocks.releaseAiReplyJob,
+    noteAiReplyJobSendKey: mocks.noteAiReplyJobSendKey,
+    takeUnreportedAiReplyJobFailures: mocks.takeUnreportedAiReplyJobFailures,
+    safeAiReplyJobCode: actual.safeAiReplyJobCode,
+  };
+});
 vi.mock("@/lib/billing/reviewTextingHandoff.server",()=>({isReviewTextingHandoffPaused:mocks.handoffPaused}));
 vi.mock("@/lib/reviews/consent.server", () => ({
   processReviewTextConsent: mocks.processReviewTextConsent,
@@ -129,6 +166,14 @@ vi.mock("@/lib/metrics/recording.server", () => ({
 
 import { POST as messagingWebhook } from "./route";
 import { AIProcessingBlockedError } from "@/lib/ai/engine";
+import { TenantSmsSendError } from "@/lib/messaging/tenantSmsSend.server";
+import { resetAiReplySweepThrottleForTests } from "@/lib/messaging/aiReplyJobsRunner.server";
+
+const REPLY_JOB_ID = "00000000-0000-4000-8000-0000000000aa";
+const REPLY_JOB_CLAIM = {
+  jobId: REPLY_JOB_ID,
+  claimToken: "00000000-0000-4000-8000-0000000000bb",
+};
 
 const BUSINESS_ID = "00000000-0000-4000-8000-000000000001";
 const CONTACT = {
@@ -217,6 +262,15 @@ beforeEach(() => {
     keyword: null,
   });
   mocks.reconcileTenantSmsReceipt.mockResolvedValue(false);
+  resetAiReplySweepThrottleForTests();
+  mocks.enqueueAiReplyJob.mockResolvedValue(REPLY_JOB_ID);
+  mocks.startAiReplyJob.mockResolvedValue(REPLY_JOB_CLAIM);
+  mocks.claimDueAiReplyJobs.mockResolvedValue([]);
+  mocks.heartbeatAiReplyJob.mockResolvedValue(true);
+  mocks.finishAiReplyJob.mockResolvedValue(true);
+  mocks.releaseAiReplyJob.mockResolvedValue("pending");
+  mocks.noteAiReplyJobSendKey.mockResolvedValue(true);
+  mocks.takeUnreportedAiReplyJobFailures.mockResolvedValue([]);
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   vi.spyOn(console, "log").mockImplementation(() => undefined);
@@ -1784,5 +1838,467 @@ describe("shared review reply suppression boundary", () => {
       { id: "provider" },
       null,
     );
+  });
+});
+
+describe("POST /api/messaging/webhook: the reply job safety net", () => {
+  const settled = () =>
+    vi.waitFor(() =>
+      expect(
+        mocks.finishAiReplyJob.mock.calls.length +
+          mocks.releaseAiReplyJob.mock.calls.length,
+      ).toBe(1),
+    );
+
+  it("records the owed reply before acknowledging, then starts and closes it", async () => {
+    queueTable("ai_settings", {
+      data: { sms_response_delay_seconds: 0 },
+      error: null,
+    });
+
+    const response = await messagingWebhook(request());
+    expect(response.status).toBe(200);
+    await settled();
+
+    expect(mocks.enqueueAiReplyJob).toHaveBeenCalledExactlyOnceWith({
+      sourceMessageId: "message_1",
+      businessId: BUSINESS_ID,
+      conversationId: ACTIVE_CONVERSATION.id,
+      purpose: "ai_reply",
+      businessNumber: "+15745550200",
+    });
+    expect(mocks.startAiReplyJob).toHaveBeenCalledExactlyOnceWith(REPLY_JOB_ID);
+    expect(mocks.finishAiReplyJob).toHaveBeenCalledExactlyOnceWith(
+      REPLY_JOB_CLAIM,
+      "done",
+      "sent",
+    );
+    expect(mocks.releaseAiReplyJob).not.toHaveBeenCalled();
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({
+      idempotencyKey: "ai-reply:message_1",
+    });
+
+    const order = (mock: { mock: { invocationCallOrder: number[] } }) =>
+      mock.mock.invocationCallOrder[0];
+    expect(order(mocks.enqueueAiReplyJob)).toBeLessThan(
+      order(mocks.completeMessagingWebhookEvent),
+    );
+    expect(order(mocks.completeMessagingWebhookEvent)).toBeLessThan(
+      order(mocks.startAiReplyJob),
+    );
+    expect(order(mocks.startAiReplyJob)).toBeLessThan(
+      order(mocks.processIncomingMessageDetailed),
+    );
+    expect(order(mocks.send)).toBeLessThan(order(mocks.finishAiReplyJob));
+  });
+
+  it("records a photo-only text as a fallback job and closes it", async () => {
+    mocks.unwrap.mockResolvedValue(
+      inboundEvent({ text: "", media: [{ url: "https://example.com/a.jpg" }] }),
+    );
+
+    expect((await messagingWebhook(request())).status).toBe(200);
+    await settled();
+
+    expect(mocks.enqueueAiReplyJob).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ purpose: "mms_fallback" }),
+    );
+    expect(mocks.finishAiReplyJob).toHaveBeenCalledExactlyOnceWith(
+      REPLY_JOB_CLAIM,
+      "done",
+      "sent",
+    );
+    expect(mocks.processIncomingMessageDetailed).not.toHaveBeenCalled();
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({
+      idempotencyKey: "mms-fallback:message_1",
+    });
+  });
+
+  it.each([
+    [
+      "the plan has no AI texting",
+      () =>
+        mocks.resolveBusinessEntitlements.mockResolvedValue(
+          STARTER_ENTITLEMENTS,
+        ),
+    ],
+    [
+      "a person has taken over the conversation",
+      () =>
+        mocks.getOrCreateConversation.mockResolvedValue({
+          ...ACTIVE_CONVERSATION,
+          status: "handed_off",
+          is_ai_handling: false,
+        }),
+    ],
+    [
+      "the text is a STOP keyword",
+      () =>
+        mocks.processTenantSmsInbound.mockResolvedValue({
+          reviewHeld: false,
+          keyword: "stop",
+        }),
+    ],
+    [
+      "AI replies are paused",
+      () =>
+        mocks.resolveOutboundSmsOperationalAccess.mockResolvedValue({
+          allowed: false,
+          reason: "ai_replies_paused",
+        }),
+    ],
+    [
+      "the text is blank",
+      () => mocks.unwrap.mockResolvedValue(inboundEvent({ text: "   " })),
+    ],
+  ])("owes no reply, and records no job, when %s", async (_name, arrange) => {
+    arrange();
+
+    expect((await messagingWebhook(request())).status).toBe(200);
+
+    expect(mocks.completeMessagingWebhookEvent).toHaveBeenCalledOnce();
+    expect(mocks.enqueueAiReplyJob).not.toHaveBeenCalled();
+    expect(mocks.startAiReplyJob).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it("closes the job as settled when the reply is deliberately not sent", async () => {
+    queueTable("ai_settings", {
+      data: { sms_response_delay_seconds: 0 },
+      error: null,
+    });
+    // A person takes over while the AI is writing.
+    mocks.getConversationAiState.mockResolvedValue({
+      ...ACTIVE_CONVERSATION,
+      status: "handed_off",
+      is_ai_handling: false,
+    });
+
+    expect((await messagingWebhook(request())).status).toBe(200);
+    await settled();
+
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.finishAiReplyJob).toHaveBeenCalledExactlyOnceWith(
+      REPLY_JOB_CLAIM,
+      "done",
+      "no_longer_allowed",
+    );
+  });
+
+  it.each([
+    ["ai_replies_paused", "blocked_ai_replies_paused"],
+    ["conversation_in_manual_mode", "blocked_conversation_in_manual_mode"],
+    ["feature_not_entitled", "blocked_feature_not_entitled"],
+  ] as const)(
+    "closes the job as settled when the AI engine refuses with %s",
+    async (reason, code) => {
+      mocks.processIncomingMessageDetailed.mockRejectedValueOnce(
+        new AIProcessingBlockedError(reason),
+      );
+
+      expect((await messagingWebhook(request())).status).toBe(200);
+      await settled();
+
+      expect(mocks.send).not.toHaveBeenCalled();
+      expect(mocks.finishAiReplyJob).toHaveBeenCalledExactlyOnceWith(
+        REPLY_JOB_CLAIM,
+        "done",
+        code,
+      );
+      expect(mocks.releaseAiReplyJob).not.toHaveBeenCalled();
+    },
+  );
+
+  it("hands the job back for a retry when the reply throws", async () => {
+    mocks.processIncomingMessageDetailed.mockRejectedValueOnce(
+      new Error("model provider unavailable for +15745550100"),
+    );
+
+    expect((await messagingWebhook(request())).status).toBe(200);
+    await settled();
+
+    expect(mocks.finishAiReplyJob).not.toHaveBeenCalled();
+    expect(mocks.releaseAiReplyJob).toHaveBeenCalledExactlyOnceWith(
+      REPLY_JOB_CLAIM,
+      "error_error",
+      { retryAfterSeconds: 120 },
+    );
+    // The stored code never carries the error text.
+    expect(JSON.stringify(mocks.releaseAiReplyJob.mock.calls)).not.toContain(
+      "5745550100",
+    );
+    expect(console.error).toHaveBeenCalledWith(
+      "[messaging:webhook] AI reply processing failed:",
+      expect.any(Error),
+    );
+  });
+
+  it("never treats an unconfirmed send as a reason to send again", async () => {
+    queueTable("ai_settings", {
+      data: { sms_response_delay_seconds: 0 },
+      error: null,
+    });
+    mocks.send.mockRejectedValueOnce(
+      new TenantSmsSendError("sms_acceptance_unknown", "uncertain"),
+    );
+
+    expect((await messagingWebhook(request())).status).toBe(200);
+    await settled();
+
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.addMessage).not.toHaveBeenCalled();
+    expect(mocks.releaseAiReplyJob).toHaveBeenCalledExactlyOnceWith(
+      REPLY_JOB_CLAIM,
+      "send_unconfirmed",
+      { retryAfterSeconds: 120 },
+    );
+  });
+
+  it.each([
+    ["sms_recipient_opted_out", "done", "blocked_sms_recipient_opted_out"],
+    ["sms_human_handling", "done", "blocked_sms_human_handling"],
+    ["sms_provider_rejected", "failed", "sms_provider_rejected"],
+    ["sms_idempotency_conflict", "failed", "sms_idempotency_conflict"],
+  ] as const)(
+    "closes the job for good when the send is refused with %s",
+    async (reason, status, code) => {
+      queueTable("ai_settings", {
+        data: { sms_response_delay_seconds: 0 },
+        error: null,
+      });
+      mocks.send.mockRejectedValueOnce(
+        new TenantSmsSendError(reason, "not_sent"),
+      );
+
+      expect((await messagingWebhook(request())).status).toBe(200);
+      await settled();
+
+      expect(mocks.finishAiReplyJob).toHaveBeenCalledExactlyOnceWith(
+        REPLY_JOB_CLAIM,
+        status,
+        code,
+      );
+      expect(mocks.releaseAiReplyJob).not.toHaveBeenCalled();
+    },
+  );
+
+  it("retries a send that failed before anything was reserved", async () => {
+    queueTable("ai_settings", {
+      data: { sms_response_delay_seconds: 0 },
+      error: null,
+    });
+    mocks.send.mockRejectedValueOnce(
+      new TenantSmsSendError("sms_reservation_unavailable", "not_sent"),
+    );
+
+    expect((await messagingWebhook(request())).status).toBe(200);
+    await settled();
+
+    expect(mocks.releaseAiReplyJob).toHaveBeenCalledExactlyOnceWith(
+      REPLY_JOB_CLAIM,
+      "sms_reservation_unavailable",
+      { retryAfterSeconds: 120 },
+    );
+  });
+
+  it("does nothing when another worker already owns the reply", async () => {
+    mocks.startAiReplyJob.mockResolvedValue(null);
+
+    expect((await messagingWebhook(request())).status).toBe(200);
+    await vi.waitFor(() => expect(mocks.startAiReplyJob).toHaveBeenCalledOnce());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(mocks.processIncomingMessageDetailed).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.finishAiReplyJob).not.toHaveBeenCalled();
+    expect(mocks.releaseAiReplyJob).not.toHaveBeenCalled();
+  });
+
+  it("still replies right away when the job cannot be started, then closes the job", async () => {
+    queueTable("ai_settings", {
+      data: { sms_response_delay_seconds: 0 },
+      error: null,
+    });
+    // A database hiccup at the moment the reply starts; it answers again
+    // once the reply has gone out.
+    mocks.startAiReplyJob
+      .mockRejectedValueOnce(new Error("database unavailable"))
+      .mockResolvedValueOnce(REPLY_JOB_CLAIM);
+
+    expect((await messagingWebhook(request())).status).toBe(200);
+    await settled();
+
+    expect(console.error).toHaveBeenCalledWith(
+      "[messaging:ai-reply-jobs] Could not start tracking a reply; replying now without it",
+      { jobId: REPLY_JOB_ID },
+    );
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.send.mock.calls[0][0]).toMatchObject({
+      idempotencyKey: "ai-reply:message_1",
+    });
+    expect(mocks.addMessage).toHaveBeenCalledOnce();
+    expect(mocks.finishAiReplyJob).toHaveBeenCalledExactlyOnceWith(
+      REPLY_JOB_CLAIM,
+      "done",
+      "sent",
+    );
+  });
+
+  it("still replies right away when the job cannot be started and the database stays down", async () => {
+    queueTable("ai_settings", {
+      data: { sms_response_delay_seconds: 0 },
+      error: null,
+    });
+    mocks.startAiReplyJob.mockRejectedValue(new Error("database unavailable"));
+
+    expect((await messagingWebhook(request())).status).toBe(200);
+    await vi.waitFor(() => expect(mocks.addMessage).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect(mocks.startAiReplyJob).toHaveBeenCalledTimes(2),
+    );
+
+    expect(mocks.send).toHaveBeenCalledOnce();
+    // The job stays on record as never started; the sweeper closes it later
+    // from the send that is on record, without texting again.
+    expect(mocks.finishAiReplyJob).not.toHaveBeenCalled();
+    expect(mocks.releaseAiReplyJob).not.toHaveBeenCalled();
+  });
+
+  it("confirms it still owns the job, under the reply's send key, just before sending", async () => {
+    queueTable("ai_settings", {
+      data: { sms_response_delay_seconds: 0 },
+      error: null,
+    });
+
+    expect((await messagingWebhook(request())).status).toBe(200);
+    await settled();
+
+    expect(mocks.noteAiReplyJobSendKey).toHaveBeenCalledExactlyOnceWith(
+      REPLY_JOB_CLAIM,
+      "ai-reply:message_1",
+    );
+    expect(mocks.noteAiReplyJobSendKey.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.send.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("sends nothing and records nothing when another worker took the job over while the AI was writing", async () => {
+    queueTable("ai_settings", {
+      data: { sms_response_delay_seconds: 0 },
+      error: null,
+    });
+    mocks.noteAiReplyJobSendKey.mockResolvedValue(false);
+
+    expect((await messagingWebhook(request())).status).toBe(200);
+    await vi.waitFor(() =>
+      expect(mocks.noteAiReplyJobSendKey).toHaveBeenCalledOnce(),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(mocks.addMessage).not.toHaveBeenCalled();
+    expect(mocks.finishAiReplyJob).not.toHaveBeenCalled();
+    expect(mocks.releaseAiReplyJob).not.toHaveBeenCalled();
+  });
+
+  it("still sends when ownership cannot be confirmed because the database is unreachable", async () => {
+    queueTable("ai_settings", {
+      data: { sms_response_delay_seconds: 0 },
+      error: null,
+    });
+    mocks.noteAiReplyJobSendKey.mockRejectedValue(new Error("down"));
+
+    expect((await messagingWebhook(request())).status).toBe(200);
+    await settled();
+
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.finishAiReplyJob).toHaveBeenCalledExactlyOnceWith(
+      REPLY_JOB_CLAIM,
+      "done",
+      "sent",
+    );
+  });
+
+  it("still replies when the job cannot be recorded at all", async () => {
+    queueTable("ai_settings", {
+      data: { sms_response_delay_seconds: 0 },
+      error: null,
+    });
+    mocks.enqueueAiReplyJob.mockRejectedValue(
+      new Error("ai_reply_job_enqueue_failed"),
+    );
+
+    const response = await messagingWebhook(request());
+    expect(response.status).toBe(200);
+    await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(mocks.addMessage).toHaveBeenCalledOnce());
+
+    expect(mocks.completeMessagingWebhookEvent).toHaveBeenCalledOnce();
+    expect(mocks.releaseMessagingWebhookClaim).not.toHaveBeenCalled();
+    expect(mocks.startAiReplyJob).not.toHaveBeenCalled();
+    expect(mocks.finishAiReplyJob).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledWith(
+      "[messaging:webhook] Could not record the reply job; replying without the safety net:",
+      expect.any(Error),
+    );
+  });
+
+  it("asks for redelivery and starts nothing when the event cannot be completed after the job was recorded", async () => {
+    mocks.completeMessagingWebhookEvent.mockRejectedValue(
+      new Error("database unavailable"),
+    );
+
+    const response = await messagingWebhook(request());
+    expect(response.status).toBe(500);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(mocks.enqueueAiReplyJob).toHaveBeenCalledOnce();
+    expect(mocks.releaseMessagingWebhookClaim).toHaveBeenCalledOnce();
+    // The recorded job stays pending for the redelivery or the sweeper.
+    expect(mocks.startAiReplyJob).not.toHaveBeenCalled();
+    expect(mocks.processIncomingMessageDetailed).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
+  it("keeps working when the job result cannot be written", async () => {
+    queueTable("ai_settings", {
+      data: { sms_response_delay_seconds: 0 },
+      error: null,
+    });
+    mocks.finishAiReplyJob.mockRejectedValue(
+      new Error("ai_reply_job_finish_failed"),
+    );
+
+    expect((await messagingWebhook(request())).status).toBe(200);
+    await vi.waitFor(() =>
+      expect(console.error).toHaveBeenCalledWith(
+        "[messaging:ai-reply-jobs] Could not record a job result",
+        { jobId: REPLY_JOB_ID, result: "done", code: "sent" },
+      ),
+    );
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(mocks.addMessage).toHaveBeenCalledOnce();
+  });
+
+  it("nudges the sweeper on verified traffic, at most once per half minute", async () => {
+    mocks.unwrap.mockResolvedValue({
+      data: { event_type: "message.finalized", payload: { id: "provider" } },
+    });
+
+    expect((await messagingWebhook(request())).status).toBe(200);
+    expect((await messagingWebhook(request())).status).toBe(200);
+    await vi.waitFor(() =>
+      expect(mocks.claimDueAiReplyJobs).toHaveBeenCalledExactlyOnceWith(1),
+    );
+  });
+
+  it("does not sweep for a request with a bad signature", async () => {
+    mocks.unwrap.mockRejectedValue(new Error("invalid signature"));
+
+    expect((await messagingWebhook(request())).status).toBe(403);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(mocks.claimDueAiReplyJobs).not.toHaveBeenCalled();
   });
 });

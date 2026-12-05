@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { get, type Server } from "node:http";
+import { get, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import WebSocket from "ws";
 import { afterAll, expect, it, vi } from "vitest";
@@ -13,6 +13,13 @@ const state = vi.hoisted(() => ({
   stores: new Map<string, Record<string, ReturnType<typeof vi.fn>>>(),
   shutdown: undefined as (() => void) | undefined,
   sessions: new Map<string, VoiceSession>(),
+  // Sessions the worker is getting ready ahead of the call connecting.
+  preparing: new Set<string>(),
+  // Holds a connecting call at the credential check until released.
+  gates: new Map<string, Promise<void>>(),
+  // Holds a connecting call just after the credential check (at the business
+  // lookup), when the worker knows whose stream it is. Keyed by business id.
+  businessGates: new Map<string, Promise<void>>(),
   answer: vi.fn(), hangup: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -23,20 +30,25 @@ vi.mock("node:http", async (original) => {
   } };
 });
 vi.mock("@supabase/supabase-js", () => ({ createClient: () => ({ from: () => ({ select: () => ({
-  limit: async () => ({ error: null }), eq: (_key: string, id: string) => ({ single: async () => ({ data: { name: id }, error: null }) }),
+  limit: async () => ({ error: null }), eq: (_key: string, id: string) => ({ single: async () => {
+    await state.businessGates.get(id); return { data: { name: id }, error: null };
+  } }),
 }) }) }) }));
 vi.mock("telnyx", () => ({ default: class { calls = { actions: {
   hangup: state.hangup, startRecording: vi.fn().mockResolvedValue(undefined),
   stopRecording: vi.fn().mockResolvedValue(undefined), stopPlayback: vi.fn().mockResolvedValue(undefined),
 } }; } }));
 vi.mock("../src/lib/voice/preparation", () => ({ VoicePreparations: class {
-  size = 0; has() { return false; } take() { return null; } closeAll() {} async prepare() {}
+  get size() { return state.preparing.size; } has(id: string) { return state.preparing.has(id); }
+  take(id: string) { state.preparing.delete(id); return null; } closeAll() { state.preparing.clear(); }
+  async prepare(id: string) { state.preparing.add(id); }
 } }));
 vi.mock("../src/lib/voice/answer", () => ({ createVoiceAnswerer: () => state.answer }));
 vi.mock("../src/lib/voice/disclosure", () => ({ createDisclosureReplyClassifier: () => vi.fn().mockResolvedValue("refuse") }));
 vi.mock("../src/lib/voice/store", () => ({
   consumeStreamToken: async (_db: unknown, token: string) => {
     await new Promise((resolve) => setTimeout(resolve, 15));
+    await state.gates.get(token);
     const session = state.sessions.get(token); state.sessions.delete(token); return session ?? null;
   },
   createVoiceStore: (_db: unknown, session: VoiceSession) => {
@@ -87,10 +99,10 @@ const phones: WebSocket[] = [];
 const intervals: ReturnType<typeof setInterval>[] = [];
 let exitSpy: ReturnType<typeof vi.spyOn>;
 let origin = "";
-async function eventually(check: () => void, timeout = 5000) {
+async function eventually(check: () => void | Promise<void>, timeout = 5000) {
   const started = Date.now(); let last: unknown;
   while (Date.now() - started < timeout) {
-    try { check(); return; } catch (error) { last = error; }
+    try { await check(); return; } catch (error) { last = error; }
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   throw last;
@@ -102,8 +114,16 @@ async function ready() {
     }).on("error", reject);
   });
 }
-function addSession(id: string) {
-  state.sessions.set(id, { id, business_id: Number(id) < 3 ? "business-a" : "business-b", call_control_id: `control-${id}`,
+async function prepare(sessionId: string) {
+  return new Promise<number>((resolve, reject) => {
+    const outgoing = request(`${origin}/prepare`, { method: "POST", headers: { Authorization: `Bearer ${"x".repeat(40)}` } }, (response) => {
+      response.resume(); response.on("end", () => resolve(response.statusCode ?? 0));
+    });
+    outgoing.on("error", reject); outgoing.end(JSON.stringify({ sessionId }));
+  });
+}
+function addSession(id: string, businessId = Number(id) < 3 ? "business-a" : "business-b") {
+  state.sessions.set(id, { id, business_id: businessId, call_control_id: `control-${id}`,
     call_session_id: `telnyx-${id}`, caller_phone: `+1317555010${id}`, called_phone: "+15742638634", reserved_seconds: 600,
     access_source: "commercial", disclosure_version: 1,
   } as VoiceSession);
@@ -160,8 +180,22 @@ it("serves four simultaneous real WebSocket audio bridges, rejects overflow, iso
   await eventually(() => expect(state.servers[0]?.listening).toBe(true));
   origin = `http://127.0.0.1:${(state.servers[0].address() as AddressInfo).port}`;
   expect(await ready()).toMatchObject({ ready: true, activeCalls: 0 });
+  // /ready counts what admission counts. A call being prepared holds a line
+  // before any audio is connected...
+  expect(await prepare("00000000-0000-4000-8000-000000000001")).toBe(202);
+  expect(await ready()).toMatchObject({ ready: true, activeCalls: 1 });
+  state.preparing.clear();
+  expect(await ready()).toMatchObject({ activeCalls: 0 });
   for (const id of ["1", "2", "3", "4", "5"]) addSession(id);
-  const calls = await Promise.all(["1", "2", "3", "4"].map(connect));
+  // ...and so does a call that is still connecting (credential check running).
+  let openGate!: () => void;
+  state.gates.set("1", new Promise<void>((resolve) => { openGate = resolve; }));
+  const connecting = connect("1");
+  let whileConnecting: { activeCalls: number } | undefined;
+  await eventually(async () => { whileConnecting = await ready(); if (whileConnecting.activeCalls !== 1) throw new Error("not counted yet"); });
+  expect(state.stores.size).toBe(0); // counted while connecting, before the call is live
+  openGate(); state.gates.delete("1");
+  const calls = [await connecting, ...await Promise.all(["2", "3", "4"].map(connect))];
   await expect(connect("5")).rejects.toThrow("HTTP 503");
   expect(state.sessions.has("5")).toBe(true); // Overflow does not consume its stream credential.
   await eventually(() => {
@@ -197,7 +231,59 @@ it("serves four simultaneous real WebSocket audio bridges, rejects overflow, iso
   calls[0].phone.send(JSON.stringify({ event: "stop", stream_id: "stream-1" }));
   await eventually(() => expect(state.stores.get("1")!.finish).toHaveBeenCalledOnce());
   expect(await ready()).toMatchObject({ activeCalls: 3 });
-  await connect("5");
-  await eventually(() => expect(state.stores.get("5")?.handoffAcknowledged).toHaveBeenCalledOnce());
+  // Three calls in progress plus one being prepared is a full worker. /ready
+  // used to say 3 here while admission was already refusing a fifth.
+  expect(await prepare("00000000-0000-4000-8000-000000000002")).toBe(202);
+  expect(await ready()).toMatchObject({ ready: true, activeCalls: 4 });
+  expect(await prepare("00000000-0000-4000-8000-000000000003")).toBe(503);
+  state.preparing.clear();
+  expect(await ready()).toMatchObject({ activeCalls: 3 });
+
+  // A prepared call that starts connecting is still ONE line. It used to be
+  // counted as a call being prepared AND a call connecting, so two calls in
+  // progress plus that one read as four: a false "all lines busy".
+  calls[1].phone.send(JSON.stringify({ event: "stop", stream_id: "stream-2" }));
+  await eventually(() => expect(state.stores.get("2")!.finish).toHaveBeenCalledOnce());
+  expect(await ready()).toMatchObject({ activeCalls: 2 });
+  addSession("6", "business-held");
+  state.preparing.add("6");
+  expect(await ready()).toMatchObject({ activeCalls: 3 });
+  // ...while its credential is being checked (the worker cannot yet tell
+  // whose stream this is)...
+  let openCredentialCheck!: () => void;
+  let openBusinessLookup!: () => void;
+  state.gates.set("6", new Promise<void>((resolve) => { openCredentialCheck = resolve; }));
+  state.businessGates.set("business-held", new Promise<void>((resolve) => { openBusinessLookup = resolve; }));
+  const preparedCall = connect("6");
+  await new Promise((resolve) => setTimeout(resolve, 80)); // well inside the held credential check
+  expect(state.sessions.has("6")).toBe(true); // credential not consumed yet
+  expect(await ready()).toMatchObject({ ready: true, activeCalls: 3 });
+  // A fourth line is therefore still free, and a fifth is still refused.
+  expect(await prepare("00000000-0000-4000-8000-000000000004")).toBe(202);
   expect(await ready()).toMatchObject({ activeCalls: 4 });
-}, 15000);
+  expect(await prepare("00000000-0000-4000-8000-000000000005")).toBe(503);
+  state.preparing.delete("00000000-0000-4000-8000-000000000004");
+  expect(await ready()).toMatchObject({ activeCalls: 3 });
+  // ...and once the worker knows the stream belongs to that prepared call.
+  openCredentialCheck(); state.gates.delete("6");
+  await eventually(() => expect(state.sessions.has("6")).toBe(false));
+  await new Promise((resolve) => setTimeout(resolve, 40)); // now held at the business lookup
+  expect(state.preparing.has("6")).toBe(true); // still being prepared, and connecting
+  expect(await ready()).toMatchObject({ activeCalls: 3 });
+  // A connecting call nobody prepared is a line of its own beside it.
+  addSession("7", "business-held");
+  const unpreparedCall = connect("7");
+  await eventually(() => expect(state.sessions.has("7")).toBe(false));
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  expect(await ready()).toMatchObject({ activeCalls: 4 });
+  // Both go live: four calls in progress, nothing counted twice.
+  openBusinessLookup(); state.businessGates.delete("business-held");
+  await preparedCall; await unpreparedCall;
+  await eventually(() => {
+    expect(state.stores.get("6")?.handoffAcknowledged).toHaveBeenCalledOnce();
+    expect(state.stores.get("7")?.handoffAcknowledged).toHaveBeenCalledOnce();
+  });
+  expect(state.preparing.has("6")).toBe(false); // the stream took the prepared connection over
+  expect(await ready()).toMatchObject({ ready: true, activeCalls: 4 });
+  await expect(connect("5")).rejects.toThrow("HTTP 503");
+}, 20000);

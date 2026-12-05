@@ -1,8 +1,11 @@
 import { OAuth2Client, type Credentials } from "google-auth-library";
 import { google, calendar_v3 } from "googleapis";
 import { getCanonicalAppOrigin } from "@/lib/branding/defaultBrand";
-import { sendCalendarDisconnectedEmail } from "@/lib/email/ownerAlerts";
 import { supabaseAdmin } from "@/lib/supabase/admin";
+import {
+  notifyGoogleCalendarReconnectNeeded,
+  recordGoogleCalendarReconnectNeeded,
+} from "./reconnectNotice.server";
 
 const SCOPES = [
   "openid",
@@ -140,6 +143,14 @@ export async function getAuthenticatedClient(
         throw new Error("Google Calendar credential refresh is unavailable");
       }
 
+      // Google has definitively rejected this credential. Save that fact
+      // before touching the credential, so the owner's notice is owed even if
+      // this request dies in the next step. Bounded, and it never throws.
+      const recorded = await recordGoogleCalendarReconnectNeeded({
+        businessId,
+        credentialVersion: token.credential_version,
+      });
+
       const { data: disconnected, error: disconnectError } =
         await supabaseAdmin.rpc(
           "disconnect_google_calendar_token_if_unchanged",
@@ -149,19 +160,37 @@ export async function getAuthenticatedClient(
           },
         );
       if (disconnectError) {
-        if (disconnectError.code === "55P03") return null;
+        if (disconnectError.code === "55P03") {
+          // Bookings are still in progress, so the rejected credential has to
+          // stay in place for now. The connection is just as unusable, and
+          // only the owner can fix it: tell them here too. The saved notice
+          // keeps this to one email however often this path is reached.
+          void notifyGoogleCalendarReconnectNeeded({
+            businessId,
+            connectionKept: true,
+            recorded,
+          });
+          return null;
+        }
         throw new Error(
           "Failed to fence an invalid Google Calendar credential",
         );
       }
       if (disconnected === true) {
-        // Google has definitively rejected this credential and it is now
-        // removed. Tell the owner once; otherwise direct booking stays off
-        // with nothing prompting them to reconnect. Not awaited: callers run
-        // inside tight provider deadlines and the notice never throws.
-        void sendCalendarDisconnectedEmail({ businessId });
+        // The credential is now removed. Tell the owner once; otherwise
+        // direct booking stays off with nothing prompting them to reconnect.
+        // Not awaited: callers run inside tight provider deadlines. A notice
+        // that cannot be sent stays owed and is retried by maintenance.
+        void notifyGoogleCalendarReconnectNeeded({
+          businessId,
+          connectionKept: false,
+          recorded,
+        });
         return null;
       }
+      // The credential changed or was removed by someone else. The notice
+      // saved above is tied to the old credential: whoever removed it sends
+      // it, and it is dropped unsent if the owner has already reconnected.
       if (credentialCasReloads >= MAX_CREDENTIAL_CAS_RELOADS) {
         throw new Error("Google Calendar credential changed during refresh");
       }

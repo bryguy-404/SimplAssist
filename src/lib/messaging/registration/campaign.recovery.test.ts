@@ -57,7 +57,8 @@ vi.mock("./riskScreening", () => ({
   hashA2pRiskInput: mocks.hashRiskInput,
 }));
 
-import { registerCampaign } from "./campaign";
+import { assertSignupLinkReadyForFiling, registerCampaign } from "./campaign";
+import { isFixableSignupLinkError } from "./signupLinkLimit";
 import { CarrierRejectionSupportRequiredError } from "@/lib/onboarding/rejectionGuidance";
 
 const BUSINESS_ID = "00000000-0000-4000-8000-000000000001";
@@ -68,8 +69,9 @@ const CAP_MESSAGE =
   "This Telnyx brand is at Telnyx's campaign cap: it already has 5 campaigns, the maximum allowed per brand. SimplAssist cannot create the additional campaign required for this account. Use a different eligible brand or contact Telnyx Support before approving this link.";
 const SIGNUP_GOAL_URL_INVALID_MESSAGE =
   "Add a valid HTTPS website link for your primary goal before retrying SMS registration.";
+// "SimplAssist" (11 characters) leaves 157 characters for the link.
 const SIGNUP_SAMPLE_TOO_LONG_MESSAGE =
-  "The website link is too long for a carrier campaign sample. Add a shorter direct HTTPS website link before retrying SMS registration.";
+  "Your website link is too long. Use a link with 157 characters or fewer.";
 const SIGNUP_SAMPLE_PERSIST_FAILED_MESSAGE =
   "We couldn't save the required website-link campaign sample. No campaign was submitted; please try again.";
 
@@ -543,6 +545,138 @@ describe("goal-aware signup campaign filing", () => {
     expect(mocks.getCost).not.toHaveBeenCalled();
     expect(mocks.qualify).not.toHaveBeenCalled();
     expect(mocks.submit).not.toHaveBeenCalled();
+  });
+
+  it("files the longest link that fits and refuses one character more", async () => {
+    // 255 - the sample around an 11-character name = 157 characters of link.
+    const longestLink = `https://example.com/${"a".repeat(157 - 20)}`;
+    expect(longestLink).toHaveLength(157);
+    business = {
+      ...business,
+      primary_goal: "signup",
+      goal_url: longestLink,
+      sample_messages: [...storedSamples],
+    };
+
+    await registerCampaign(BUSINESS_ID);
+    const filed = submittedPayload().sample3 as string;
+    expect(filed).toHaveLength(255);
+    expect(filed).toContain(longestLink);
+
+    mocks.submit.mockClear();
+    business = {
+      ...business,
+      goal_url: `${longestLink}a`,
+      sample_messages: [...storedSamples],
+    };
+    await expect(registerCampaign(BUSINESS_ID)).rejects.toMatchObject({
+      code: "campaign_signup_sample_too_long",
+    });
+    expect(mocks.submit).not.toHaveBeenCalled();
+  });
+
+  it("saves errors the carrier-review screen recognises as fixable", async () => {
+    business = {
+      ...business,
+      primary_goal: "signup",
+      goal_url: `https://example.com/${"a".repeat(220)}`,
+      sample_messages: [...storedSamples],
+    };
+    const tooLong = await registerCampaign(BUSINESS_ID).catch(
+      (error: Error) => error
+    );
+    expect(isFixableSignupLinkError((tooLong as Error).message)).toBe(true);
+
+    business = { ...business, goal_url: "http://example.com/signup" };
+    const invalid = await registerCampaign(BUSINESS_ID).catch(
+      (error: Error) => error
+    );
+    expect(isFixableSignupLinkError((invalid as Error).message)).toBe(true);
+  });
+
+  describe("assertSignupLinkReadyForFiling (before the brand is submitted)", () => {
+    it("stops a too-long link without touching the carrier or the database", async () => {
+      business = {
+        ...business,
+        telnyx_brand_id: null as unknown as string,
+        primary_goal: "signup",
+        goal_url: `https://example.com/${"a".repeat(220)}`,
+        sample_messages: [...storedSamples],
+      };
+
+      await expect(
+        assertSignupLinkReadyForFiling(BUSINESS_ID)
+      ).rejects.toMatchObject({
+        code: "campaign_signup_sample_too_long",
+        kind: "permanent",
+        message: SIGNUP_SAMPLE_TOO_LONG_MESSAGE,
+      });
+      expect(selectedBusinessColumns).toEqual([
+        "name, primary_goal, goal_url, sample_messages, telnyx_campaign_id",
+      ]);
+      expect(mocks.list).not.toHaveBeenCalled();
+      expect(mocks.submit).not.toHaveBeenCalled();
+      expect(updates).toEqual([]);
+    });
+
+    it("stops a missing or invalid link the same way the filing would", async () => {
+      business = {
+        ...business,
+        primary_goal: "signup",
+        goal_url: "http://example.com/signup",
+      };
+      await expect(
+        assertSignupLinkReadyForFiling(BUSINESS_ID)
+      ).rejects.toMatchObject({
+        code: "campaign_signup_goal_url_invalid",
+        message: SIGNUP_GOAL_URL_INVALID_MESSAGE,
+      });
+    });
+
+    it("passes a link that fits, a booking goal, and a link already in the samples", async () => {
+      business = {
+        ...business,
+        primary_goal: "signup",
+        goal_url: normalizedGoalUrl,
+        sample_messages: [...storedSamples],
+      };
+      await expect(
+        assertSignupLinkReadyForFiling(BUSINESS_ID)
+      ).resolves.toBeUndefined();
+
+      const longLink = `https://example.com/${"a".repeat(220)}`;
+      business = { ...business, primary_goal: "book", goal_url: longLink };
+      await expect(
+        assertSignupLinkReadyForFiling(BUSINESS_ID)
+      ).resolves.toBeUndefined();
+
+      business = {
+        ...business,
+        primary_goal: "signup",
+        goal_url: normalizedGoalUrl,
+        sample_messages: [
+          storedSamples[0],
+          `Continue here: ${normalizedGoalUrl}`,
+          storedSamples[2],
+        ],
+      };
+      await expect(
+        assertSignupLinkReadyForFiling(BUSINESS_ID)
+      ).resolves.toBeUndefined();
+      expect(updates).toEqual([]);
+    });
+
+    it("leaves a business that already has a campaign alone", async () => {
+      business = {
+        ...business,
+        telnyx_campaign_id: CAMPAIGN_ID,
+        primary_goal: "signup",
+        goal_url: `https://example.com/${"a".repeat(220)}`,
+      };
+      await expect(
+        assertSignupLinkReadyForFiling(BUSINESS_ID)
+      ).resolves.toBeUndefined();
+    });
   });
 
   it("halts before provider preflight when signup sample persistence fails", async () => {

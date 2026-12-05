@@ -1,6 +1,6 @@
 import { resolveBusinessEmailBrand } from "./businessEmailBrand.server";
+import { internalAlertRecipients } from "./internalAlertRecipients";
 import { sendBusinessEmail } from "./sender";
-import { SUPPORT_EMAIL } from "@/lib/support/constants";
 import type { A2pRiskFinding } from "@/types/database";
 
 interface A2pRiskReviewEmailInput {
@@ -10,17 +10,6 @@ interface A2pRiskReviewEmailInput {
   inputHash: string;
   findings: A2pRiskFinding[];
   message: string;
-}
-
-function reviewRecipients(): string[] {
-  const configured =
-    process.env.A2P_REVIEW_EMAIL ??
-    process.env.SUPPORT_EMAIL ??
-    SUPPORT_EMAIL;
-  return configured
-    .split(",")
-    .map((email) => email.trim().toLowerCase())
-    .filter(Boolean);
 }
 
 function escapeHtml(s: string): string {
@@ -39,7 +28,7 @@ function htmlFromLines(lines: string[]): string {
 export async function sendA2pRiskReviewEmail(
   input: A2pRiskReviewEmailInput
 ): Promise<void> {
-  const recipients = reviewRecipients();
+  const recipients = internalAlertRecipients();
   if (recipients.length === 0) {
     console.warn("[email:a2pRiskReview] no recipients configured, skipping");
     return;

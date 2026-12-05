@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   getOnboardingStateForBusinessId: vi.fn(),
   resolveAssignedPartnerName: vi.fn(),
   requireWorkspaceRouteAccess: vi.fn(),
+  reportServerError: vi.fn(),
+  reportServerErrorResponse: vi.fn(),
 }));
 
 vi.mock("@/lib/supabase/server", () => ({
@@ -42,9 +44,15 @@ vi.mock("@/lib/billing/partnerManagedBilling.server", () => ({
 vi.mock("@/lib/customer/workspaceRouteResponse.server", () => ({
   requireWorkspaceRouteAccess: mocks.requireWorkspaceRouteAccess,
 }));
+vi.mock("@/lib/monitoring/serverErrors.server", () => ({
+  reportServerError: mocks.reportServerError,
+  reportServerErrorResponse: mocks.reportServerErrorResponse,
+}));
 
 import { POST } from "./route";
 import { REJECTION_SUPPORT_MESSAGE } from "@/lib/onboarding/rejectionGuidance";
+import { SmsBillingError } from "@/lib/stripe/smsBilling";
+import { SUPPORT_EMAIL } from "@/lib/support/constants";
 
 const BUSINESS = {
   id: "business-1",
@@ -57,6 +65,13 @@ const BUSINESS = {
 const SESSION = {
   id: "cs_finalize_1",
   metadata: { business_id: BUSINESS.id, plan: "sms_and_chat" },
+};
+
+// What Stripe returns once the customer has actually paid.
+const PAID_SESSION = {
+  ...SESSION,
+  status: "complete",
+  payment_status: "paid",
 };
 
 const NEUTRAL_LAUNCH_ERRORS = [
@@ -90,7 +105,7 @@ function queueBusinessResults(...results: unknown[]) {
       error: { message: "Unexpected database query" },
     };
     const chain: Record<string, ReturnType<typeof vi.fn>> = {};
-    for (const method of ["select", "eq", "single"]) {
+    for (const method of ["select", "eq", "maybeSingle"]) {
       chain[method] = vi.fn(() => chain);
     }
     const promise = Promise.resolve(result);
@@ -465,5 +480,340 @@ describe("POST /api/billing/finalize billing authority", () => {
     expect(mocks.retrieveCheckoutSession).not.toHaveBeenCalled();
     expect(mocks.syncCheckoutSession).not.toHaveBeenCalled();
     expect(mocks.finalizePaidCheckout).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/billing/finalize temporary failures", () => {
+  const KEEPS_HAPPENING = ` If this keeps happening, contact ${SUPPORT_EMAIL}.`;
+  const retryBody = (opening: string) => ({
+    error: `${opening} Please try again in a moment.${KEEPS_HAPPENING}`,
+    code: "finalize_unavailable",
+    retryable: true,
+  });
+  // Only when this request read a complete, paid Session back from Stripe.
+  const PAID_RETRY_BODY = retryBody("Your payment went through.");
+  const UNCONFIRMED_RETRY_BODY = retryBody(
+    "We couldn't confirm your payment yet.",
+  );
+  const NOTHING_TO_PAY_RETRY_BODY = retryBody("Your checkout is complete.");
+
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mocks.retrieveCheckoutSession.mockResolvedValue(PAID_SESSION);
+  });
+
+  it("asks for a retry, without claiming payment, when Stripe cannot be reached for the Checkout Session", async () => {
+    queueBusinessResults({ data: BUSINESS, error: null });
+    mocks.retrieveCheckoutSession.mockRejectedValue(
+      Object.assign(new Error("connection reset"), {
+        name: "StripeConnectionError",
+      }),
+    );
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("5");
+    expect(await response.json()).toEqual(UNCONFIRMED_RETRY_BODY);
+    expect(mocks.syncCheckoutSession).not.toHaveBeenCalled();
+    expect(mocks.finalizePaidCheckout).not.toHaveBeenCalled();
+  });
+
+  it("does not ask for a retry when Stripe says the Checkout Session does not exist", async () => {
+    queueBusinessResults({ data: BUSINESS, error: null });
+    mocks.retrieveCheckoutSession.mockRejectedValue(
+      Object.assign(new Error("No such checkout.session"), {
+        code: "resource_missing",
+        statusCode: 404,
+      }),
+    );
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: "A valid checkout session is required",
+    });
+    expect(mocks.syncCheckoutSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a 404 that is not Stripe's missing-object answer", { statusCode: 404 }],
+    [
+      "a missing-object code without Stripe's 404",
+      { code: "resource_missing", statusCode: 502 },
+    ],
+    ["a missing-object code with no status", { code: "resource_missing" }],
+  ])("treats %s as a temporary failure, not a bad session", async (_label, shape) => {
+    queueBusinessResults({ data: BUSINESS, error: null });
+    mocks.retrieveCheckoutSession.mockRejectedValue(
+      Object.assign(new Error("not found"), shape),
+    );
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual(UNCONFIRMED_RETRY_BODY);
+  });
+
+  it("says the payment went through when a paid Session was read and the subscription sync throws", async () => {
+    queueBusinessResults(
+      { data: BUSINESS, error: null },
+      { data: BUSINESS, error: null },
+    );
+    mocks.syncCheckoutSession.mockRejectedValue(
+      new Error("[stripe:sync] Failed to sync subscription sub_1 for business business-1"),
+    );
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    const body = await response.json();
+    expect(body).toEqual(PAID_RETRY_BODY);
+    // Internal ids and messages never reach the customer.
+    expect(JSON.stringify(body)).not.toContain("sub_1");
+    expect(mocks.finalizePaidCheckout).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["has no status", SESSION],
+    ["is still open", { ...SESSION, status: "open", payment_status: "unpaid" }],
+    [
+      "is complete but not paid yet",
+      { ...SESSION, status: "complete", payment_status: "unpaid" },
+    ],
+    ["has expired", { ...SESSION, status: "expired", payment_status: "unpaid" }],
+    [
+      "claims payment without being complete",
+      { ...SESSION, status: "open", payment_status: "paid" },
+    ],
+  ])(
+    "never says the payment went through when the Session %s",
+    async (_label, session) => {
+      queueBusinessResults(
+        { data: BUSINESS, error: null },
+        { data: BUSINESS, error: null },
+      );
+      mocks.retrieveCheckoutSession.mockResolvedValue(session);
+      // What the Chat Only binding check does for a Session that is not
+      // complete and paid.
+      mocks.syncCheckoutSession.mockRejectedValue(
+        new Error("[stripe:sync] Chat Only Checkout Session has invalid single-flight binding"),
+      );
+
+      const response = await POST(request());
+
+      expect(response.status).toBe(503);
+      const body = await response.json();
+      expect(body).toEqual(UNCONFIRMED_RETRY_BODY);
+      expect(body.error).not.toContain("went through");
+    },
+  );
+
+  it("does not call a free checkout a payment", async () => {
+    queueBusinessResults(
+      { data: BUSINESS, error: null },
+      { data: BUSINESS, error: null },
+    );
+    mocks.retrieveCheckoutSession.mockResolvedValue({
+      ...SESSION,
+      status: "complete",
+      payment_status: "no_payment_required",
+    });
+    mocks.finalizePaidCheckout.mockRejectedValue(new Error("carrier down"));
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual(NOTHING_TO_PAY_RETRY_BODY);
+  });
+
+  it("asks for a retry when the launch step throws after a successful sync", async () => {
+    queueBusinessResults(
+      { data: BUSINESS, error: null },
+      { data: BUSINESS, error: null },
+    );
+    mocks.finalizePaidCheckout.mockRejectedValue(new Error("carrier down"));
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual(PAID_RETRY_BODY);
+  });
+
+  it("asks for a retry when the onboarding state cannot be read afterwards", async () => {
+    queueBusinessResults(
+      { data: BUSINESS, error: null },
+      { data: BUSINESS, error: null },
+    );
+    mocks.getOnboardingStateForBusinessId.mockRejectedValue(
+      new Error("state unavailable"),
+    );
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual(PAID_RETRY_BODY);
+  });
+
+  it("keeps a payment that is still syncing retryable", async () => {
+    queueBusinessResults(
+      { data: BUSINESS, error: null },
+      { data: BUSINESS, error: null },
+    );
+    mocks.syncCheckoutSession.mockRejectedValue(
+      new SmsBillingError("sms_billing_payment_sync_required", 503),
+    );
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual(PAID_RETRY_BODY);
+    expect(mocks.reportServerError).not.toHaveBeenCalled();
+  });
+
+  it("asks for a retry, not 'unauthorized', and claims nothing when the first business lookup fails", async () => {
+    queueBusinessResults({
+      data: null,
+      error: { code: "57014", message: "timeout" },
+    });
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual(UNCONFIRMED_RETRY_BODY);
+    expect(mocks.retrieveCheckoutSession).not.toHaveBeenCalled();
+    expect(mocks.syncCheckoutSession).not.toHaveBeenCalled();
+    expect(mocks.finalizePaidCheckout).not.toHaveBeenCalled();
+  });
+
+  it("asks for a retry, not 'unauthorized', when the second business lookup fails after a paid Session was read", async () => {
+    queueBusinessResults(
+      { data: BUSINESS, error: null },
+      { data: null, error: { code: "57014", message: "timeout" } },
+    );
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual(PAID_RETRY_BODY);
+    expect(mocks.syncCheckoutSession).not.toHaveBeenCalled();
+    expect(mocks.finalizePaidCheckout).not.toHaveBeenCalled();
+  });
+
+  it("still reports a business that is not the caller's as unauthorized", async () => {
+    queueBusinessResults({ data: null, error: null });
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(403);
+    expect(mocks.retrieveCheckoutSession).not.toHaveBeenCalled();
+  });
+
+  it("turns an unexpected failure outside the guarded steps into the same retry answer", async () => {
+    queueBusinessResults({
+      data: { ...BUSINESS, partner_id: "partner-1", billing_mode: "invoiced" },
+      error: null,
+    });
+    mocks.resolveAssignedPartnerName.mockRejectedValue(new Error("lookup down"));
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual(UNCONFIRMED_RETRY_BODY);
+  });
+
+  it("logs the failing step without customer or Stripe details", async () => {
+    queueBusinessResults(
+      { data: BUSINESS, error: null },
+      { data: BUSINESS, error: null },
+    );
+    mocks.syncCheckoutSession.mockRejectedValue(
+      new Error("customer cus_secret owner@example.test"),
+    );
+
+    await POST(request());
+
+    const logged = JSON.stringify(vi.mocked(console.error).mock.calls);
+    expect(logged).toContain("sync_or_launch");
+    expect(logged).not.toContain("cus_secret");
+    expect(logged).not.toContain("owner@example.test");
+  });
+});
+
+describe("POST /api/billing/finalize failures a retry cannot fix", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mocks.retrieveCheckoutSession.mockResolvedValue(PAID_SESSION);
+  });
+
+  it.each([
+    "sms_billing_payment_unverified",
+    "sms_billing_setup_fee_unverified",
+    "sms_billing_invoice_source_mismatch",
+    "sms_billing_source_changed",
+  ])("sends the customer to support instead of a retry loop for %s", async (code) => {
+    queueBusinessResults(
+      { data: BUSINESS, error: null },
+      { data: BUSINESS, error: null },
+    );
+    const failure = new SmsBillingError(code);
+    mocks.syncCheckoutSession.mockRejectedValue(failure);
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(409);
+    expect(response.headers.get("Retry-After")).toBeNull();
+    const body = await response.json();
+    expect(body).toEqual({
+      error: `We couldn't finish setting up your plan automatically. Please contact ${SUPPORT_EMAIL} so we can sort it out.`,
+      code: "finalize_support_required",
+      retryable: false,
+    });
+    // No claim about the payment either way, and no internal code.
+    expect(body.error).not.toContain("went through");
+    expect(body.error).not.toContain("try again");
+    expect(JSON.stringify(body)).not.toContain(code);
+    expect(mocks.finalizePaidCheckout).not.toHaveBeenCalled();
+  });
+
+  it("tells staff, because a 409 would otherwise be silent", async () => {
+    queueBusinessResults(
+      { data: BUSINESS, error: null },
+      { data: BUSINESS, error: null },
+    );
+    const failure = new SmsBillingError("sms_billing_payment_unverified");
+    mocks.syncCheckoutSession.mockRejectedValue(failure);
+
+    await POST(request());
+
+    expect(mocks.reportServerError).toHaveBeenCalledTimes(1);
+    expect(mocks.reportServerError).toHaveBeenCalledWith(failure, {
+      source: "billing/finalize",
+      route: "/api/billing/finalize",
+      method: "POST",
+      status: 409,
+    });
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).toContain(
+      "sms_billing_payment_unverified",
+    );
+  });
+
+  it("does not treat a look-alike error from elsewhere as permanent", async () => {
+    queueBusinessResults(
+      { data: BUSINESS, error: null },
+      { data: BUSINESS, error: null },
+    );
+    mocks.syncCheckoutSession.mockRejectedValue(
+      Object.assign(new Error("sms_billing_payment_unverified"), {
+        code: "sms_billing_payment_unverified",
+      }),
+    );
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    expect((await response.json()).retryable).toBe(true);
+    expect(mocks.reportServerError).not.toHaveBeenCalled();
   });
 });

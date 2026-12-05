@@ -6,8 +6,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   continuePendingBrandRegistration: vi.fn(),
   unwrap: vi.fn(),
-  markProcessedOnce: vi.fn(),
-  releaseProcessedEvent: vi.fn(),
+  claimEvent: vi.fn(),
+  completeEvent: vi.fn(),
+  releaseClaim: vi.fn(),
   from: vi.fn(),
   appendRegistrationEvent: vi.fn(),
   serializeError: vi.fn(),
@@ -26,10 +27,17 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/messaging/client", () => ({
   telnyx: { webhooks: { unwrap: mocks.unwrap } },
 }));
-vi.mock("@/lib/messaging/idempotency", () => ({
-  markProcessedOnce: mocks.markProcessedOnce,
-  releaseProcessedEvent: mocks.releaseProcessedEvent,
-}));
+vi.mock("@/lib/messaging/idempotency", async (importOriginal) => {
+  // Keep the REAL RetryableWebhookError class the route throws.
+  const actual =
+    await importOriginal<typeof import("@/lib/messaging/idempotency")>();
+  return {
+    ...actual,
+    claimTelnyxWebhookEvent: mocks.claimEvent,
+    completeMessagingWebhookEvent: mocks.completeEvent,
+    releaseMessagingWebhookClaim: mocks.releaseClaim,
+  };
+});
 vi.mock("@/lib/supabase/admin", () => ({
   supabaseAdmin: {
     from: mocks.from,
@@ -67,6 +75,10 @@ vi.mock("@/lib/onboarding/continueRegistration.server", () => ({
 }));
 
 import { POST as statusWebhook } from "./route";
+
+const CLAIM_TOKEN = "11111111-1111-4111-8111-111111111111";
+const FRESH_CLAIM = { outcome: "claimed", claimToken: CLAIM_TOKEN, reclaimed: false } as const;
+const TAKEN_OVER_CLAIM = { outcome: "claimed", claimToken: CLAIM_TOKEN, reclaimed: true } as const;
 
 const CAMPAIGN_ID = "4b30019f-8814-cb6c-1e77-950fa70e0410";
 const BRAND_ID = "4b20019d-e93e-d697-b8ee-c6233e9bf533";
@@ -190,8 +202,9 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   vi.spyOn(console, "log").mockImplementation(() => undefined);
-  mocks.markProcessedOnce.mockResolvedValue(true);
-  mocks.releaseProcessedEvent.mockResolvedValue(undefined);
+  mocks.claimEvent.mockResolvedValue(FRESH_CLAIM);
+  mocks.completeEvent.mockResolvedValue(undefined);
+  mocks.releaseClaim.mockResolvedValue(undefined);
   mocks.appendRegistrationEvent.mockResolvedValue(undefined);
   mocks.serializeError.mockReturnValue({ error: "serialized" });
   mocks.applyObservedCampaignStatus.mockResolvedValue({
@@ -225,7 +238,7 @@ describe("POST /api/messaging/registration/status", () => {
     mocks.continuePendingBrandRegistration.mockRejectedValueOnce(new Error("database temporarily unavailable"));
     queueResults({ data: BUSINESS, error: null }, { data: [], error: null });
     expect((await statusWebhook(request())).status).toBe(500);
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith("evt_brand_failure");
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_brand_failure", CLAIM_TOKEN);
   });
   it("forwards a full snapshot and provider ordering time, then awaits exactly one assignment for an applied VERIFIED approval", async () => {
     const event = campaignEvent();
@@ -297,7 +310,7 @@ describe("POST /api/messaging/registration/status", () => {
       businessName: BUSINESS.name,
       recipients: ["rep@test.dev"],
     });
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("audits a campaign-shaped event with the wrong outer event type without mapping or transitioning it", async () => {
@@ -323,7 +336,7 @@ describe("POST /api/messaging/registration/status", () => {
         rawPayload: event,
       })
     );
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -423,7 +436,7 @@ describe("POST /api/messaging/registration/status", () => {
     );
     expect(mocks.ensureCampaignAssignmentForBusiness).not.toHaveBeenCalled();
     expect(mocks.sendCampaignApprovedEmail).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("processes both production VERIFIED event IDs, rechecks assignment idempotently, and emails only once", async () => {
@@ -458,11 +471,11 @@ describe("POST /api/messaging/registration/status", () => {
 
     expect(firstResponse.status).toBe(200);
     expect(secondResponse.status).toBe(200);
-    expect(mocks.markProcessedOnce).toHaveBeenNthCalledWith(
+    expect(mocks.claimEvent).toHaveBeenNthCalledWith(
       1,
       "04b94a66-d98b-46b1-a3da-299c2ac18241"
     );
-    expect(mocks.markProcessedOnce).toHaveBeenNthCalledWith(
+    expect(mocks.claimEvent).toHaveBeenNthCalledWith(
       2,
       "fdf7d442-8be4-49ef-8470-e01ade0e8807"
     );
@@ -558,22 +571,20 @@ describe("POST /api/messaging/registration/status", () => {
         status: "error",
       })
     );
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith(
-      "evt_cas_conflict"
-    );
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_cas_conflict", CLAIM_TOKEN);
     expect(mocks.ensureCampaignAssignmentForBusiness).not.toHaveBeenCalled();
     expect(mocks.sendCampaignApprovedEmail).not.toHaveBeenCalled();
   });
 
   it("dedups duplicate deliveries without touching the database", async () => {
     mocks.unwrap.mockResolvedValue(campaignEvent("evt_status_1"));
-    mocks.markProcessedOnce.mockResolvedValue(false);
+    mocks.claimEvent.mockResolvedValue({ outcome: "completed", claimToken: null });
 
     const response = await statusWebhook(request());
 
     expect(response.status).toBe(200);
     expect(mocks.from).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("releases the claim and 500s when the business lookup hits a DB error", async () => {
@@ -583,7 +594,7 @@ describe("POST /api/messaging/registration/status", () => {
     const response = await statusWebhook(request());
 
     expect(response.status).toBe(500);
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith("evt_status_1");
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_status_1", CLAIM_TOKEN);
   });
 
   it("acks a genuine not-found (archived/foreign resource) without releasing", async () => {
@@ -593,7 +604,7 @@ describe("POST /api/messaging/registration/status", () => {
     const response = await statusWebhook(request());
 
     expect(response.status).toBe(200);
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("acks a late event for a tombstoned business without resolving or mutating it", async () => {
@@ -615,7 +626,7 @@ describe("POST /api/messaging/registration/status", () => {
     expect(mocks.ensureCampaignAssignmentForBusiness).not.toHaveBeenCalled();
     expect(mocks.dedupeRecipients).not.toHaveBeenCalled();
     expect(mocks.sendCampaignApprovedEmail).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("audits, releases, and 500s when the shared transition fails", async () => {
@@ -632,7 +643,7 @@ describe("POST /api/messaging/registration/status", () => {
     expect(mocks.appendRegistrationEvent).toHaveBeenCalledWith(
       expect.objectContaining({ businessId: BUSINESS.id, status: "error" })
     );
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith("evt_status_1");
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_status_1", CLAIM_TOKEN);
   });
 
   it("releases the webhook claim when assignment setup fails so a retry can heal it", async () => {
@@ -652,9 +663,7 @@ describe("POST /api/messaging/registration/status", () => {
         status: "error",
       })
     );
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith(
-      "evt_assignment_failure"
-    );
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_assignment_failure", CLAIM_TOKEN);
   });
 
   // NOTE deliberately absent: an "audit append fails → 500" test would be
@@ -668,6 +677,263 @@ describe("POST /api/messaging/registration/status", () => {
     const response = await statusWebhook(request());
 
     expect(response.status).toBe(403);
-    expect(mocks.markProcessedOnce).not.toHaveBeenCalled();
+    expect(mocks.claimEvent).not.toHaveBeenCalled();
+  });
+});
+
+describe("crash-safe event claim", () => {
+  const brandEvent = (
+    id: string,
+    identityStatus: string,
+    occurredAt = "2026-08-01T12:00:00.000Z"
+  ) =>
+    campaignEvent(id, {
+      eventType: "10dlc.brand.identityStatus",
+      occurredAt,
+      payload: { brandId: BRAND_ID, identityStatus },
+    });
+
+  it("claims before handling and marks the event complete only after the work is done", async () => {
+    mocks.unwrap.mockResolvedValue(campaignEvent("evt_lifecycle"));
+    queueResults({ data: BUSINESS, error: null });
+
+    const response = await statusWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.claimEvent).toHaveBeenCalledExactlyOnceWith("evt_lifecycle");
+    expect(mocks.completeEvent).toHaveBeenCalledExactlyOnceWith(
+      "evt_lifecycle",
+      CLAIM_TOKEN
+    );
+    expect(mocks.claimEvent.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.applyObservedCampaignStatus.mock.invocationCallOrder[0]
+    );
+    expect(
+      mocks.applyObservedCampaignStatus.mock.invocationCallOrder[0]
+    ).toBeLessThan(mocks.completeEvent.mock.invocationCallOrder[0]);
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
+  });
+
+  it("asks for a retry instead of acknowledging while another delivery still holds the event", async () => {
+    mocks.unwrap.mockResolvedValue(campaignEvent("evt_in_flight"));
+    mocks.claimEvent.mockResolvedValue({
+      outcome: "in_progress",
+      claimToken: null,
+    });
+
+    const response = await statusWebhook(request());
+
+    expect(response.status).toBe(500);
+    expect(mocks.from).not.toHaveBeenCalled();
+    expect(mocks.applyObservedCampaignStatus).not.toHaveBeenCalled();
+    expect(mocks.completeEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
+  });
+
+  it("asks for a retry when the claim itself cannot be made", async () => {
+    mocks.unwrap.mockResolvedValue(campaignEvent("evt_claim_down"));
+    mocks.claimEvent.mockRejectedValue(new Error("connection reset"));
+
+    const response = await statusWebhook(request());
+
+    expect(response.status).toBe(500);
+    expect(mocks.from).not.toHaveBeenCalled();
+    expect(mocks.completeEvent).not.toHaveBeenCalled();
+  });
+
+  it("never marks a failed event complete", async () => {
+    mocks.unwrap.mockResolvedValue(campaignEvent("evt_failed"));
+    queueResults({ data: null, error: { message: "connection reset" } });
+
+    const response = await statusWebhook(request());
+
+    expect(response.status).toBe(500);
+    expect(mocks.releaseClaim).toHaveBeenCalledExactlyOnceWith(
+      "evt_failed",
+      CLAIM_TOKEN
+    );
+    expect(mocks.completeEvent).not.toHaveBeenCalled();
+  });
+
+  it("still answers 500 when the release fails, leaving the claim for a later takeover", async () => {
+    mocks.unwrap.mockResolvedValue(campaignEvent("evt_release_down"));
+    mocks.releaseClaim.mockRejectedValue(new Error("Lost release claim"));
+    queueResults({ data: null, error: { message: "connection reset" } });
+
+    const response = await statusWebhook(request());
+
+    expect(response.status).toBe(500);
+    expect(mocks.completeEvent).not.toHaveBeenCalled();
+  });
+
+  it("acknowledges finished work even when recording completion fails", async () => {
+    mocks.unwrap.mockResolvedValue(campaignEvent("evt_complete_down"));
+    mocks.completeEvent.mockRejectedValue(new Error("connection reset"));
+    queueResults({ data: BUSINESS, error: null });
+
+    const response = await statusWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.applyObservedCampaignStatus).toHaveBeenCalledOnce();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
+  });
+
+  it("completes a deliberate acknowledgement (no matching account) so it is not replayed", async () => {
+    mocks.unwrap.mockResolvedValue(campaignEvent("evt_foreign"));
+    queueResults({ data: null, error: null });
+
+    const response = await statusWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.completeEvent).toHaveBeenCalledExactlyOnceWith(
+      "evt_foreign",
+      CLAIM_TOKEN
+    );
+  });
+
+  it("replays a taken-over campaign event in full (ordering is the transition's job)", async () => {
+    mocks.unwrap.mockResolvedValue(campaignEvent("evt_campaign_takeover"));
+    mocks.claimEvent.mockResolvedValue(TAKEN_OVER_CLAIM);
+    queueResults({ data: BUSINESS, error: null });
+
+    const response = await statusWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.applyObservedCampaignStatus).toHaveBeenCalledOnce();
+    expect(mocks.completeEvent).toHaveBeenCalledOnce();
+  });
+
+  it("does not let a taken-over brand event undo a newer brand decision", async () => {
+    mocks.unwrap.mockResolvedValue(brandEvent("evt_brand_stale", "UNVERIFIED"));
+    mocks.claimEvent.mockResolvedValue(TAKEN_OVER_CLAIM);
+    mocks.mapBrandStatus.mockReturnValue({ dbStatus: "rejected", isTerminal: true });
+    queueResults({
+      data: {
+        ...BUSINESS,
+        brand_status: "approved",
+        // Recorded after the replayed event happened.
+        brand_status_updated_at: "2026-08-01T12:30:00.000Z",
+      },
+      error: null,
+    });
+
+    const response = await statusWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.from).toHaveBeenCalledTimes(1); // lookup only, no status write
+    expect(chains[0].update).not.toHaveBeenCalled();
+    expect(mocks.appendRegistrationEvent).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        businessId: BUSINESS.id,
+        status: "audit_only_stale_replay",
+      })
+    );
+    expect(mocks.continuePendingBrandRegistration).not.toHaveBeenCalled();
+    expect(mocks.dedupeRecipients).not.toHaveBeenCalled();
+    expect(mocks.completeEvent).toHaveBeenCalledOnce();
+  });
+
+  it("applies a taken-over brand event when the recorded status is older than the event", async () => {
+    mocks.unwrap.mockResolvedValue(brandEvent("evt_brand_recovered", "VERIFIED"));
+    mocks.claimEvent.mockResolvedValue(TAKEN_OVER_CLAIM);
+    mocks.mapBrandStatus.mockReturnValue({ dbStatus: "approved", isTerminal: true });
+    queueResults(
+      {
+        data: {
+          ...BUSINESS,
+          brand_status: "pending",
+          brand_status_updated_at: "2026-08-01T09:00:00.000Z",
+        },
+        error: null,
+      },
+      { data: [{ id: BUSINESS.id }], error: null }
+    );
+
+    const response = await statusWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(chains[1].update).toHaveBeenCalledWith(
+      expect.objectContaining({ brand_status: "approved" })
+    );
+    expect(mocks.continuePendingBrandRegistration).toHaveBeenCalledWith(
+      BUSINESS.id
+    );
+  });
+
+  it("finishes the follow-up work when a taken-over brand event had already written its status", async () => {
+    mocks.unwrap.mockResolvedValue(brandEvent("evt_brand_half_done", "VERIFIED"));
+    mocks.claimEvent.mockResolvedValue(TAKEN_OVER_CLAIM);
+    mocks.mapBrandStatus.mockReturnValue({ dbStatus: "approved", isTerminal: true });
+    queueResults(
+      {
+        data: {
+          ...BUSINESS,
+          brand_status: "approved",
+          brand_status_updated_at: "2026-08-01T12:00:05.000Z",
+        },
+        error: null,
+      },
+      { data: [], error: null }
+    );
+
+    const response = await statusWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.continuePendingBrandRegistration).toHaveBeenCalledWith(
+      BUSINESS.id
+    );
+    expect(mocks.appendRegistrationEvent).not.toHaveBeenCalledWith(
+      expect.objectContaining({ status: "audit_only_stale_replay" })
+    );
+  });
+
+  it.each([
+    { label: "the event carries no usable time", occurredAt: "not-a-date", recordedAt: "2026-08-01T12:30:00.000Z" },
+    { label: "the account has no recorded brand time", occurredAt: "2026-08-01T12:00:00.000Z", recordedAt: null },
+  ])("applies a taken-over brand event when $label", async ({ occurredAt, recordedAt }) => {
+    mocks.unwrap.mockResolvedValue(brandEvent("evt_brand_uncomparable", "UNVERIFIED", occurredAt));
+    mocks.claimEvent.mockResolvedValue(TAKEN_OVER_CLAIM);
+    mocks.mapBrandStatus.mockReturnValue({ dbStatus: "rejected", isTerminal: true });
+    queueResults(
+      { data: { ...BUSINESS, brand_status: "approved", brand_status_updated_at: recordedAt }, error: null },
+      { data: [{ id: BUSINESS.id }], error: null }
+    );
+
+    expect((await statusWebhook(request())).status).toBe(200);
+    expect(chains[1].update).toHaveBeenCalledWith(
+      expect.objectContaining({ brand_status: "rejected" })
+    );
+  });
+
+  it("keeps first-delivery brand handling unchanged even when a newer status time is on record", async () => {
+    mocks.unwrap.mockResolvedValue(brandEvent("evt_brand_first_delivery", "UNVERIFIED"));
+    mocks.mapBrandStatus.mockReturnValue({ dbStatus: "rejected", isTerminal: true });
+    queueResults(
+      {
+        data: {
+          ...BUSINESS,
+          brand_status: "approved",
+          brand_status_updated_at: "2026-08-01T12:30:00.000Z",
+        },
+        error: null,
+      },
+      { data: [{ id: BUSINESS.id }], error: null }
+    );
+
+    expect((await statusWebhook(request())).status).toBe(200);
+    expect(chains[1].update).toHaveBeenCalledWith(
+      expect.objectContaining({ brand_status: "rejected" })
+    );
+  });
+
+  it("asks the lookup for the brand status time the stale-replay check needs", async () => {
+    mocks.unwrap.mockResolvedValue(campaignEvent("evt_select"));
+    queueResults({ data: BUSINESS, error: null });
+
+    await statusWebhook(request());
+
+    expect(String(chains[0].select.mock.calls[0][0])).toContain(
+      "brand_status_updated_at"
+    );
   });
 });

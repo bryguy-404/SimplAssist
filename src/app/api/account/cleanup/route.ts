@@ -1,3 +1,5 @@
+import { withErrorReporting } from "@/lib/monitoring/withErrorReporting";
+import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import {
   reconcileAccountDeletionStripeActionLazily,
@@ -7,6 +9,13 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 import { reconcilePendingCalendarBookings } from "@/lib/google/bookingReconciler";
 import { reconcileCalendarProviderOperations } from "@/lib/google/providerOperationReconciler";
 import { purgeExpiredGoogleCalendarOAuthAttempts } from "@/lib/google/oauthAttempt.server";
+import {
+  removeBusinessLogoObjects,
+  settleWithin,
+  sweepScrubbedBusinessLogos,
+  type LogoRemovalResult,
+  type LogoSweepResult,
+} from "./logoCleanup";
 
 const CLAIM_STALE_AFTER_MS = 10 * 60 * 1000;
 // The hosted caller currently has a 30-second deadline. Maintenance
@@ -16,6 +25,13 @@ const CLAIM_STALE_AFTER_MS = 10 * 60 * 1000;
 // still serialize on the business mutex and remain safe if they settle later.
 const RECONCILIATION_PRELUDE_BUDGET_MS = 8_000;
 const PROVIDER_RECONCILIATION_BUDGET_MS = 5_000;
+// Stored logo files are removed on a best-effort basis. These budgets keep a
+// slow storage service from eating the request: the per-run budget is shared
+// by every business cleaned in this run, and the closing sweep (which retries
+// earlier failures) has its own.
+const LOGO_REMOVAL_RUN_BUDGET_MS = 5_000;
+const LOGO_REMOVAL_PER_BUSINESS_MS = 3_000;
+const LOGO_SWEEP_BUDGET_MS = 4_000;
 
 type CleanupStripeAction = {
   generation: number;
@@ -50,6 +66,9 @@ type GraceStripeAction = {
 //      with it still set would cascade away the tombstone). Returns the auth
 //      user id that still needs deletion, from the durable linkage column —
 //      sound across crashes and retries.
+//   1b. Remove the business's stored logo files. Best-effort: a failure is
+//      logged and never fails the business; the closing sweep retries it on
+//      a later run.
 //   2. Prove the exact durable Stripe cancellation generation applied.
 //   3. Delete the auth user (GoTrue API; cannot join the transaction).
 //      404 counts as done.
@@ -61,11 +80,8 @@ type GraceStripeAction = {
 // continue the batch, report honestly — deleted_count counts only fully
 // completed businesses and success is false when anything failed. A lost
 // claim is a skip, not a failure.
-export async function POST(request: NextRequest) {
-  const authHeader = request.headers.get("authorization");
-  const expectedToken = process.env.CRON_SECRET;
-
-  if (!expectedToken || authHeader !== `Bearer ${expectedToken}`) {
+async function handlePost(request: NextRequest) {
+  if (!isAuthorizedCronRequest(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
@@ -234,6 +250,7 @@ export async function POST(request: NextRequest) {
   }
 
   let deletedCount = 0;
+  let logoRemovalBudgetMs = LOGO_REMOVAL_RUN_BUDGET_MS;
 
   for (const business of expiredBusinesses ?? []) {
     const failBusiness = (step: string, detail: string) =>
@@ -277,6 +294,26 @@ export async function POST(request: NextRequest) {
     ) {
       failBusiness("cleanup RPC", "invalid auth-user linkage");
       continue;
+    }
+
+    // 1b. Stored logo files. The scrub above has committed, so the account
+    //     is permanently gone and its public logo must not stay reachable.
+    //     Never fails the business: a problem is logged and the sweep after
+    //     this loop retries it on a later run.
+    if (logoRemovalBudgetMs > 0) {
+      const logoStartedAt = Date.now();
+      const waitMs = Math.min(logoRemovalBudgetMs, LOGO_REMOVAL_PER_BUSINESS_MS);
+      const removal = await settleWithin<LogoRemovalResult>(
+        removeBusinessLogoObjects(business.id, logoStartedAt + waitMs),
+        waitMs,
+        { ok: false, removed: 0, reason: "timed out" },
+      );
+      logoRemovalBudgetMs -= Math.max(0, Date.now() - logoStartedAt);
+      if (!removal.ok) {
+        console.error(
+          `[cleanup] Logo removal failed for business ${business.id}: ${removal.reason}`,
+        );
+      }
     }
 
     // 2. Stripe cancellation — the scrub transaction has already preserved
@@ -369,6 +406,20 @@ export async function POST(request: NextRequest) {
     console.log(`[cleanup] Permanently cleaned business ${business.id}`);
   }
 
+  // Retry any logo removal an earlier run could not finish, and clear logos
+  // of accounts that were permanently deleted before logos were removed at
+  // all. Best-effort and separate from `success`, which reports the accounts.
+  const logoSweep = await settleWithin<LogoSweepResult>(
+    sweepScrubbedBusinessLogos(Date.now() + LOGO_SWEEP_BUDGET_MS),
+    LOGO_SWEEP_BUDGET_MS,
+    { businesses: 0, removed: 0, failed: 0, incomplete: true },
+  );
+  if (logoSweep.failed > 0 || logoSweep.incomplete) {
+    console.error("[cleanup] Stored logo sweep did not finish", {
+      ...logoSweep,
+    });
+  }
+
   return NextResponse.json({
     success: failedIds.size === 0,
     deleted_count: deletedCount,
@@ -376,7 +427,21 @@ export async function POST(request: NextRequest) {
     failed_ids: Array.from(failedIds),
     calendar_provider_reconciliation: providerReconciliation,
     calendar_booking_reconciliation: bookingReconciliation,
+    logo_cleanup: logoSweep,
   });
+}
+
+// Constant-time check of the cron secret, the same way the other internal
+// routes do it. An unset secret never matches. Lengths are compared first
+// because timingSafeEqual needs equal-length buffers.
+function isAuthorizedCronRequest(request: NextRequest): boolean {
+  const secret = process.env.CRON_SECRET;
+  if (!secret) return false;
+  const expected = Buffer.from(`Bearer ${secret}`);
+  const supplied = Buffer.from(request.headers.get("authorization") ?? "");
+  return (
+    expected.length === supplied.length && timingSafeEqual(expected, supplied)
+  );
 }
 
 function remainingReconciliationPreludeMs(startedAt: number): number {
@@ -503,3 +568,7 @@ function isNullableStripeAction(
     value === "cancel"
   );
 }
+
+// Staff are emailed when this route crashes or keeps answering with a server
+// error (rate-limited; see src/lib/monitoring).
+export const POST = withErrorReporting("account/cleanup", handlePost);

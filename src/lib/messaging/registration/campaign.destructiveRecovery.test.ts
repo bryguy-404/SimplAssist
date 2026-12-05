@@ -344,6 +344,7 @@ describe("rejected-campaign destructive authorization", () => {
     expect(mocks.deactivateCampaign).toHaveBeenCalledOnce();
     expect(mocks.deactivateCampaign).toHaveBeenCalledWith(CAMPAIGN_ID, {
       maxRetries: 0,
+      timeout: 10_000,
     });
     expect(history).toMatchObject({
       telnyx_deactivated: true,
@@ -434,6 +435,7 @@ describe("rejected-campaign destructive authorization", () => {
     expect(mocks.deactivateCampaign).toHaveBeenCalledOnce();
     expect(mocks.deactivateCampaign).toHaveBeenCalledWith(CAMPAIGN_ID, {
       maxRetries: 0,
+      timeout: 10_000,
     });
     expect(historyInsertCount).toBe(1);
     expect(business.telnyx_campaign_id).toBeNull();
@@ -467,6 +469,7 @@ describe("rejected-campaign destructive authorization", () => {
     expect(mocks.deactivateCampaign).toHaveBeenCalledOnce();
     expect(mocks.deactivateCampaign).toHaveBeenCalledWith(CAMPAIGN_ID, {
       maxRetries: 0,
+      timeout: 10_000,
     });
     expect(historyInsertCount).toBe(1);
     expect(business.telnyx_campaign_id).toBeNull();
@@ -494,6 +497,7 @@ describe("rejected-campaign destructive authorization", () => {
     expect(mocks.deactivateCampaign).toHaveBeenCalledTimes(1);
     expect(mocks.deactivateCampaign).toHaveBeenCalledWith(CAMPAIGN_ID, {
       maxRetries: 0,
+      timeout: 10_000,
     });
     expect(historyInsertCount).toBe(1);
     expect(assignmentResetCount).toBe(2);
@@ -549,6 +553,7 @@ describe("rejected-campaign destructive authorization", () => {
     expect(mocks.deactivateCampaign).toHaveBeenCalledTimes(1);
     expect(mocks.deactivateCampaign).toHaveBeenCalledWith(CAMPAIGN_ID, {
       maxRetries: 0,
+      timeout: 10_000,
     });
     expect(historyInsertCount).toBe(1);
     expect(assignmentResetCount).toBe(2);

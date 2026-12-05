@@ -162,7 +162,8 @@ describe("destructive Telnyx authorization boundary", () => {
       }
     );
     expect(mocks.releasePhoneNumber).toHaveBeenCalledWith(
-      "provider-authoritative-id"
+      "provider-authoritative-id",
+      { maxRetries: 0, timeout: 10_000 }
     );
     expect(mocks.releasePhoneNumber).not.toHaveBeenCalledWith(
       "caller-stale-id"
@@ -330,7 +331,7 @@ describe("destructive Telnyx authorization boundary", () => {
     expect(mocks.deactivateCampaign).toHaveBeenCalledOnce();
     expect(mocks.deactivateCampaign).toHaveBeenCalledWith(
       "provider-authoritative-id",
-      { maxRetries: 0 }
+      { maxRetries: 0, timeout: 10_000 }
     );
     expect(mocks.rpc.mock.invocationCallOrder[1]).toBeLessThan(
       beforeMutation.mock.invocationCallOrder[0]
@@ -507,11 +508,8 @@ describe("destructive Telnyx authorization boundary", () => {
         "authorize_telnyx_remote_mutation",
         expect.objectContaining({ p_operation: entry.operation })
       );
-      if (entry.operation === "deactivate_campaign") {
-        expect(entry.sdk).toHaveBeenCalledWith(entry.target, { maxRetries: 0 });
-      } else {
-        expect(entry.sdk).toHaveBeenCalledWith(entry.target);
-      }
+      // One try and a ten-second limit on every irreversible call.
+      expect(entry.sdk).toHaveBeenCalledWith(entry.target, { maxRetries: 0, timeout: 10_000 });
     }
   });
 

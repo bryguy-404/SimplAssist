@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   from: vi.fn(),
   requireWorkspaceRouteAccess: vi.fn(),
+  resolveSignupLinkLimitScope: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -12,6 +13,9 @@ vi.mock("@/lib/customer/workspaceRouteResponse.server", () => ({
 }));
 vi.mock("@/lib/supabase/admin", () => ({
   supabaseAdmin: { from: mocks.from },
+}));
+vi.mock("@/lib/messaging/registration/signupLinkLimit.server", () => ({
+  resolveSignupLinkLimitScope: mocks.resolveSignupLinkLimitScope,
 }));
 vi.mock("@/lib/messaging/registration/riskScreening", () => ({
   registrationHasStartedForRisk: (business: {
@@ -135,6 +139,8 @@ beforeEach(() => {
       business: { id: BUSINESS_ID },
     },
   });
+  // A texting plan unless a test says otherwise.
+  mocks.resolveSignupLinkLimitScope.mockResolvedValue("applies");
   queueResults();
 });
 
@@ -467,6 +473,270 @@ describe("POST /api/settings/goal", () => {
     expect(await response.json()).toEqual({
       code: SETTINGS_STATE_CHANGED_CODE,
       error: SETTINGS_STATE_CHANGED_MESSAGE,
+    });
+  });
+
+  describe("website link length (carrier sample limit)", () => {
+    // "Example Co" (10 characters) leaves 158 characters for the link.
+    const link = (length: number) =>
+      `https://example.com/${"a".repeat(length - "https://example.com/".length)}`;
+    const named = (overrides: Record<string, unknown> = {}) => ({
+      ...goalState(),
+      name: "Example Co",
+      goal_url: null,
+      ...overrides,
+    });
+
+    it("reads the business name and stored link with the registration state", async () => {
+      queueResults(
+        { data: named(), error: null },
+        { data: { id: BUSINESS_ID }, error: null }
+      );
+
+      await POST(makeRequest({ primary_goal: "book" }));
+
+      expect(chains[0].select).toHaveBeenCalledExactlyOnceWith(
+        "telnyx_brand_id, brand_status, campaign_status, onboarding_registration_status, primary_goal, goal_url, name"
+      );
+    });
+
+    it("saves the longest link that fits", async () => {
+      queueResults(
+        { data: named(), error: null },
+        { data: { id: BUSINESS_ID }, error: null }
+      );
+
+      const response = await POST(
+        makeRequest({ primary_goal: "signup", goal_url: link(158) })
+      );
+
+      expect(response.status).toBe(200);
+      expect(chains[1].update).toHaveBeenCalledExactlyOnceWith({
+        primary_goal: "signup",
+        goal_url: link(158),
+      });
+    });
+
+    it("refuses a link one character too long and says how long it may be", async () => {
+      queueResults({ data: named(), error: null });
+
+      const response = await POST(
+        makeRequest({ primary_goal: "signup", goal_url: link(159) })
+      );
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        code: "goal_url_too_long",
+        error:
+          "Your website link is too long. Use a link with 158 characters or fewer.",
+      });
+      expect(mocks.from).toHaveBeenCalledTimes(1);
+    });
+
+    it("lets a stuck account replace a too-long link after registration failed", async () => {
+      queueResults(
+        {
+          data: named({
+            primary_goal: "signup",
+            goal_url: link(220),
+            telnyx_brand_id: "brand-1",
+            brand_status: "approved",
+            onboarding_registration_status: "failed",
+          }),
+          error: null,
+        },
+        { data: { id: BUSINESS_ID }, error: null }
+      );
+
+      const response = await POST(
+        makeRequest({
+          primary_goal: "signup",
+          goal_url: "https://example.com/join",
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(chains[1].update).toHaveBeenCalledExactlyOnceWith({
+        primary_goal: "signup",
+        goal_url: "https://example.com/join",
+      });
+    });
+
+    it("still refuses that account a different link that is also too long", async () => {
+      queueResults({
+        data: named({
+          primary_goal: "signup",
+          goal_url: link(220),
+          telnyx_brand_id: "brand-1",
+          brand_status: "approved",
+          onboarding_registration_status: "failed",
+        }),
+        error: null,
+      });
+
+      const response = await POST(
+        makeRequest({ primary_goal: "signup", goal_url: link(200) })
+      );
+
+      expect(response.status).toBe(400);
+      expect((await response.json()).code).toBe("goal_url_too_long");
+    });
+
+    it("does not turn re-saving the stored link into a new error", async () => {
+      queueResults(
+        {
+          data: named({ primary_goal: "signup", goal_url: link(220) }),
+          error: null,
+        },
+        { data: { id: BUSINESS_ID }, error: null }
+      );
+
+      const response = await POST(
+        makeRequest({ primary_goal: "signup", goal_url: link(220) })
+      );
+
+      expect(response.status).toBe(200);
+    });
+
+    it("checks a stored long link again when switching back to the website goal", async () => {
+      queueResults({
+        data: named({ primary_goal: "book", goal_url: link(220) }),
+        error: null,
+      });
+
+      const response = await POST(
+        makeRequest({ primary_goal: "signup", goal_url: link(220) })
+      );
+
+      expect(response.status).toBe(400);
+    });
+
+    it("does not limit a link once the campaign is already filed", async () => {
+      queueResults(
+        {
+          data: { ...lockedState("signup"), name: "Example Co", goal_url: null },
+          error: null,
+        },
+        { data: { id: BUSINESS_ID }, error: null }
+      );
+
+      const response = await POST(
+        makeRequest({ primary_goal: "signup", goal_url: link(400) })
+      );
+
+      expect(response.status).toBe(200);
+    });
+
+    it("does not ask about the plan when the link fits", async () => {
+      queueResults(
+        { data: named(), error: null },
+        { data: { id: BUSINESS_ID }, error: null }
+      );
+
+      await POST(makeRequest({ primary_goal: "signup", goal_url: link(158) }));
+      await POST(makeRequest({ primary_goal: "book" }));
+
+      expect(mocks.resolveSignupLinkLimitScope).not.toHaveBeenCalled();
+    });
+
+    it("asks about this business when the link is too long", async () => {
+      queueResults({ data: named(), error: null });
+
+      await POST(makeRequest({ primary_goal: "signup", goal_url: link(159) }));
+
+      expect(mocks.resolveSignupLinkLimitScope).toHaveBeenCalledExactlyOnceWith(
+        BUSINESS_ID
+      );
+    });
+
+    it("saves a link of any length for a Chat Only business", async () => {
+      mocks.resolveSignupLinkLimitScope.mockResolvedValue("exempt");
+      queueResults(
+        { data: named(), error: null },
+        { data: { id: BUSINESS_ID }, error: null }
+      );
+
+      const response = await POST(
+        makeRequest({ primary_goal: "signup", goal_url: link(400) })
+      );
+
+      expect(response.status).toBe(200);
+      expect(chains[1].update).toHaveBeenCalledExactlyOnceWith({
+        primary_goal: "signup",
+        goal_url: link(400),
+      });
+    });
+
+    it("limits a Chat Only business again once it starts adding texting", async () => {
+      // The stored link was saved while exempt; the upgrade is now under way.
+      mocks.resolveSignupLinkLimitScope.mockResolvedValue("applies");
+      queueResults({
+        data: named({
+          primary_goal: "signup",
+          goal_url: link(400),
+          onboarding_registration_status: "failed",
+        }),
+        error: null,
+      });
+
+      const refused = await POST(
+        makeRequest({ primary_goal: "signup", goal_url: link(300) })
+      );
+
+      expect(refused.status).toBe(400);
+      expect((await refused.json()).code).toBe("goal_url_too_long");
+      expect(mocks.from).toHaveBeenCalledTimes(1);
+
+      queueResults(
+        {
+          data: named({
+            primary_goal: "signup",
+            goal_url: link(400),
+            onboarding_registration_status: "failed",
+          }),
+          error: null,
+        },
+        { data: { id: BUSINESS_ID }, error: null }
+      );
+
+      const saved = await POST(
+        makeRequest({ primary_goal: "signup", goal_url: link(158) })
+      );
+
+      expect(saved.status).toBe(200);
+      expect(chains[1].update).toHaveBeenCalledExactlyOnceWith({
+        primary_goal: "signup",
+        goal_url: link(158),
+      });
+    });
+
+    it("asks the customer to try again when the plan cannot be read", async () => {
+      mocks.resolveSignupLinkLimitScope.mockResolvedValue("unknown");
+      queueResults({ data: named(), error: null });
+
+      const response = await POST(
+        makeRequest({ primary_goal: "signup", goal_url: link(400) })
+      );
+
+      expect(response.status).toBe(503);
+      expect((await response.json()).code).toBe(
+        REGISTRATION_STATE_UNAVAILABLE_CODE
+      );
+      expect(mocks.from).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the registration lock ahead of the length check", async () => {
+      queueResults({
+        data: { ...lockedState("book"), name: "Example Co", goal_url: null },
+        error: null,
+      });
+
+      const response = await POST(
+        makeRequest({ primary_goal: "signup", goal_url: link(400) })
+      );
+
+      expect(response.status).toBe(403);
+      expect((await response.json()).code).toBe(SETTINGS_REGISTRATION_LOCK_CODE);
     });
   });
 });

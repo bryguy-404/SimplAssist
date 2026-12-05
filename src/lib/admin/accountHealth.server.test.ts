@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ rpc: vi.fn() }));
+const mocks = vi.hoisted(() => ({ rpc: vi.fn(), range: vi.fn() }));
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/supabase/admin", () => ({
@@ -8,6 +8,7 @@ vi.mock("@/lib/supabase/admin", () => ({
 }));
 
 import {
+  ADMIN_ACCOUNT_HEALTH_LIST_CAP,
   ADMIN_BUSINESS_HEALTH_RPC,
   AdminAccountHealthReadError,
   loadAdminAccountHealth,
@@ -16,6 +17,10 @@ import {
 
 const BUSINESS_ID = "10000000-0000-4000-a045-000000000001";
 const SNAPSHOT_AT = "2026-08-04T12:00:00.000Z";
+
+function listBusinessId(index: number) {
+  return `30000000-0000-4000-a045-${String(index).padStart(12, "0")}`;
+}
 
 function rpcRow(overrides: Record<string, unknown> = {}) {
   return {
@@ -90,14 +95,204 @@ function rpcRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
+type RpcResult = { data: unknown; error: unknown; count?: number | null };
+
+/** A Data API response that can be awaited as is or narrowed with range(). */
+function rpcResponse(result: RpcResult, pages: Map<number, RpcResult>) {
+  // Like the real API, report the total row count unless a test overrides it.
+  const withCount = (value: RpcResult) => ({
+    count: Array.isArray(value.data) ? value.data.length : null,
+    ...value,
+  });
+  return {
+    range: (from: number, to: number) => {
+      mocks.range(from, to);
+      return Promise.resolve(
+        withCount(pages.get(from) ?? { data: [], error: null }),
+      );
+    },
+    then: (
+      resolve: (value: unknown) => unknown,
+      reject?: (reason: unknown) => unknown,
+    ) => Promise.resolve(withCount(result)).then(resolve, reject),
+  };
+}
+
+/** First response of the RPC, plus optional later pages keyed by offset. */
+function mockRpc(result: RpcResult, pages: Record<number, RpcResult> = {}) {
+  const pageMap = new Map(
+    Object.entries(pages).map(([from, page]) => [Number(from), page]),
+  );
+  mocks.rpc.mockImplementation(() => rpcResponse(result, pageMap));
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.rpc.mockResolvedValue({ data: [], error: null });
+  mockRpc({ data: [], error: null });
 });
 
 describe("loadAdminAccountHealthList", () => {
+  it("reads past the Data API's per-request row limit instead of stopping there", async () => {
+    const page = (start: number, size: number) =>
+      Array.from({ length: size }, (_unused, index) =>
+        rpcRow({ business_id: listBusinessId(start + index) }),
+      );
+    // The RPC allows 2000 rows; the API hands back 1000 per request.
+    mockRpc(
+      { data: page(0, 1000), error: null, count: 1500 },
+      { 1000: { data: page(1000, 500), error: null, count: 1500 } },
+    );
+
+    const records = await loadAdminAccountHealthList();
+
+    expect(records).toHaveLength(1500);
+    expect(records[0].business.id).toBe(listBusinessId(0));
+    expect(records[1499].business.id).toBe(listBusinessId(1499));
+    expect(mocks.rpc).toHaveBeenCalledTimes(2);
+    expect(mocks.range).toHaveBeenCalledTimes(1);
+    expect(mocks.range).toHaveBeenCalledWith(1000, 1999);
+  });
+
+  it("keeps reading whatever the API's row limit is", async () => {
+    const page = (start: number, size: number) =>
+      Array.from({ length: size }, (_unused, index) =>
+        rpcRow({ business_id: listBusinessId(start + index) }),
+      );
+    mockRpc(
+      { data: page(0, 300), error: null, count: 700 },
+      {
+        300: { data: page(300, 300), error: null, count: 700 },
+        600: { data: page(600, 100), error: null, count: 700 },
+      },
+    );
+
+    const records = await loadAdminAccountHealthList();
+
+    expect(records).toHaveLength(700);
+    expect(new Set(records.map((record) => record.business.id)).size).toBe(700);
+    expect(mocks.range.mock.calls).toEqual([
+      [300, 1299],
+      [600, 1599],
+    ]);
+  });
+
+  it("drops a row repeated when an account signs up between two requests", async () => {
+    const page = (start: number, size: number) =>
+      Array.from({ length: size }, (_unused, index) =>
+        rpcRow({ business_id: listBusinessId(start + index) }),
+      );
+    // A new account pushed every row down one place before the second
+    // request, so that request starts with the last row already read.
+    mockRpc(
+      { data: page(0, 1000), error: null, count: 1200 },
+      { 1000: { data: page(999, 201), error: null, count: 1201 } },
+    );
+
+    const records = await loadAdminAccountHealthList();
+
+    expect(records).toHaveLength(1200);
+    expect(new Set(records.map((record) => record.business.id)).size).toBe(1200);
+  });
+
+  it("stops at the RPC's own cap so the page can say the list is capped", async () => {
+    const page = (start: number, size: number) =>
+      Array.from({ length: size }, (_unused, index) =>
+        rpcRow({ business_id: listBusinessId(start + index) }),
+      );
+    mockRpc(
+      { data: page(0, 1000), error: null, count: 2000 },
+      { 1000: { data: page(1000, 1000), error: null, count: 2000 } },
+    );
+
+    const records = await loadAdminAccountHealthList();
+
+    expect(records).toHaveLength(ADMIN_ACCOUNT_HEALTH_LIST_CAP);
+    expect(ADMIN_ACCOUNT_HEALTH_LIST_CAP).toBe(2000);
+    expect(mocks.rpc).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks for more until a page is empty when the API reports no total", async () => {
+    const page = (start: number, size: number) =>
+      Array.from({ length: size }, (_unused, index) =>
+        rpcRow({ business_id: listBusinessId(start + index) }),
+      );
+    mockRpc(
+      { data: page(0, 1000), error: null, count: null },
+      { 1000: { data: page(1000, 40), error: null, count: null } },
+    );
+
+    const records = await loadAdminAccountHealthList();
+
+    expect(records).toHaveLength(1040);
+    // 1000, then 40, then one empty page that proves the end.
+    expect(mocks.rpc).toHaveBeenCalledTimes(3);
+  });
+
+  it("treats an out-of-range follow-up as the end of the list", async () => {
+    mockRpc(
+      { data: [rpcRow()], error: null, count: null },
+      { 1: { data: null, error: { code: "PGRST103", message: "range" } } },
+    );
+
+    const records = await loadAdminAccountHealthList();
+
+    expect(records).toHaveLength(1);
+  });
+
+  it("fails rather than showing a short list when a later page cannot be read", async () => {
+    const page = (start: number, size: number) =>
+      Array.from({ length: size }, (_unused, index) =>
+        rpcRow({ business_id: listBusinessId(start + index) }),
+      );
+    mockRpc(
+      { data: page(0, 1000), error: null, count: 1500 },
+      { 1000: { data: null, error: { code: "57014", message: "timeout" } } },
+    );
+
+    await expect(loadAdminAccountHealthList()).rejects.toMatchObject({
+      name: "AdminAccountHealthReadError",
+      code: "query_failed",
+    });
+  });
+
+  it("fails rather than showing a short list when a later page is malformed", async () => {
+    const page = (start: number, size: number) =>
+      Array.from({ length: size }, (_unused, index) =>
+        rpcRow({ business_id: listBusinessId(start + index) }),
+      );
+    mockRpc(
+      { data: page(0, 1000), error: null, count: 1500 },
+      { 1000: { data: [{ business_id: "nope" }], error: null, count: 1500 } },
+    );
+
+    await expect(loadAdminAccountHealthList()).rejects.toMatchObject({
+      code: "invalid_response",
+    });
+  });
+
+  it("fails rather than looping forever when the API returns one row at a time", async () => {
+    let next = 0;
+    mocks.rpc.mockImplementation(() => {
+      const response = () =>
+        Promise.resolve({
+          data: [rpcRow({ business_id: listBusinessId(next++) })],
+          error: null,
+          count: 2000,
+        });
+      return {
+        range: () => response(),
+        then: (resolve: (value: unknown) => unknown) => response().then(resolve),
+      };
+    });
+
+    await expect(loadAdminAccountHealthList()).rejects.toMatchObject({
+      code: "inconsistent_response",
+    });
+    expect(mocks.rpc).toHaveBeenCalledTimes(40);
+  });
+
   it("uses one bounded RPC and normalizes its display, billing, usage, and health facts", async () => {
-    mocks.rpc.mockResolvedValue({ data: [rpcRow()], error: null });
+    mockRpc({ data: [rpcRow()], error: null });
 
     const records = await loadAdminAccountHealthList();
 
@@ -110,7 +305,7 @@ describe("loadAdminAccountHealthList", () => {
       p_partner: null,
       p_plan: null,
       p_query: null,
-    });
+    }, { count: "exact" });
     expect(records).toHaveLength(1);
     expect(records[0]).toMatchObject({
       business: { id: BUSINESS_ID, name: "Health Dental" },
@@ -145,7 +340,7 @@ describe("loadAdminAccountHealthList", () => {
   });
 
   it("loads the account list when a new signup is choosing a plan", async () => {
-    mocks.rpc.mockResolvedValue({
+    mockRpc({
       data: [
         rpcRow({
           onboarding_completed_at: null,
@@ -169,7 +364,7 @@ describe("loadAdminAccountHealthList", () => {
   });
 
   it("derives effective operation state while preserving independent pause timestamps", async () => {
-    mocks.rpc.mockResolvedValue({
+    mockRpc({
       data: [
         rpcRow({
           operations_suspended_at: "2026-08-04T11:30:00.000Z",
@@ -211,7 +406,7 @@ describe("loadAdminAccountHealthList", () => {
       p_partner: "20000000-0000-4000-a045-000000000001",
       p_plan: "full",
       p_query: "Dental",
-    });
+    }, { count: "exact" });
   });
 
   it("passes the suspended account-state predicate to the v2 RPC", async () => {
@@ -224,11 +419,11 @@ describe("loadAdminAccountHealthList", () => {
       p_partner: null,
       p_plan: null,
       p_query: null,
-    });
+    }, { count: "exact" });
   });
 
   it("keeps past-due entitlements operational while exposing a warning fact", async () => {
-    mocks.rpc.mockResolvedValue({
+    mockRpc({
       data: [
         rpcRow({
           subscription_status: "past_due",
@@ -247,7 +442,7 @@ describe("loadAdminAccountHealthList", () => {
   });
 
   it("derives an absent subscription fact from the existing nullable plan column", async () => {
-    mocks.rpc.mockResolvedValue({
+    mockRpc({
       data: [
         rpcRow({
           onboarding_completed_at: null,
@@ -278,7 +473,7 @@ describe("loadAdminAccountHealthList", () => {
   });
 
   it("keeps partner billing active without inventing a Stripe subscription", async () => {
-    mocks.rpc.mockResolvedValue({
+    mockRpc({
       data: [
         rpcRow({
           partner_id: "20000000-0000-4000-a045-000000000001",
@@ -309,7 +504,7 @@ describe("loadAdminAccountHealthList", () => {
   });
 
   it("recognizes chat-only in the authoritative admin billing read model", async () => {
-    mocks.rpc.mockResolvedValue({
+    mockRpc({
       data: [
         rpcRow({
           partner_id: "20000000-0000-4000-a045-000000000001",
@@ -340,7 +535,7 @@ describe("loadAdminAccountHealthList", () => {
   });
 
   it("treats legacy nullable AI booking fields as disabled configuration", async () => {
-    mocks.rpc.mockResolvedValue({
+    mockRpc({
       data: [
         rpcRow({
           ai_booking_enabled: null,
@@ -360,7 +555,7 @@ describe("loadAdminAccountHealthList", () => {
   });
 
   it("preserves ambiguous phones and derives aggregate assignment failure", async () => {
-    mocks.rpc.mockResolvedValue({
+    mockRpc({
       data: [
         rpcRow({
           active_phone_count: 2,
@@ -392,7 +587,7 @@ describe("loadAdminAccountHealthList", () => {
   });
 
   it("keeps terminal rows as tombstones without normalizing scrubbed configuration", async () => {
-    mocks.rpc.mockResolvedValue({
+    mockRpc({
       data: [
         rpcRow({
           deleted_at: "2026-05-01T12:00:00.000Z",
@@ -438,7 +633,7 @@ describe("loadAdminAccountHealthList", () => {
   });
 
   it("fails closed on SQL/TypeScript health predicate drift", async () => {
-    mocks.rpc.mockResolvedValue({
+    mockRpc({
       data: [
         rpcRow({
           pending_phone_number_failed: true,
@@ -455,7 +650,7 @@ describe("loadAdminAccountHealthList", () => {
   });
 
   it("rejects unexpected sensitive projection fields", async () => {
-    mocks.rpc.mockResolvedValue({
+    mockRpc({
       data: [rpcRow({ access_token: "must-not-leave-the-read-model" })],
       error: null,
     });
@@ -473,7 +668,7 @@ describe("loadAdminAccountHealthList", () => {
   ])("requires the v2 %s projection field", async (field) => {
     const row: Record<string, unknown> = rpcRow();
     delete row[field];
-    mocks.rpc.mockResolvedValue({ data: [row], error: null });
+    mockRpc({ data: [row], error: null });
 
     await expect(loadAdminAccountHealthList()).rejects.toMatchObject({
       code: "invalid_response",
@@ -481,7 +676,7 @@ describe("loadAdminAccountHealthList", () => {
   });
 
   it("rejects malformed operation timestamps from the v2 read model", async () => {
-    mocks.rpc.mockResolvedValue({
+    mockRpc({
       data: [rpcRow({ operations_suspended_at: "not-a-timestamp" })],
       error: null,
     });
@@ -492,7 +687,7 @@ describe("loadAdminAccountHealthList", () => {
   });
 
   it("does not reinterpret a null success payload as an empty account list", async () => {
-    mocks.rpc.mockResolvedValue({ data: null, error: null });
+    mockRpc({ data: null, error: null });
 
     await expect(loadAdminAccountHealthList()).rejects.toMatchObject({
       code: "invalid_response",
@@ -500,7 +695,7 @@ describe("loadAdminAccountHealthList", () => {
   });
 
   it("surfaces RPC failures rather than presenting empty health", async () => {
-    mocks.rpc.mockResolvedValue({
+    mockRpc({
       data: null,
       error: { message: "database unavailable" },
     });
@@ -513,7 +708,7 @@ describe("loadAdminAccountHealthList", () => {
 
 describe("loadAdminAccountHealth", () => {
   it("loads a single detail snapshot by exact business ID", async () => {
-    mocks.rpc.mockResolvedValue({ data: [rpcRow()], error: null });
+    mockRpc({ data: [rpcRow()], error: null });
 
     const health = await loadAdminAccountHealth(BUSINESS_ID);
 
@@ -534,7 +729,7 @@ describe("loadAdminAccountHealth", () => {
   });
 
   it("rejects duplicate detail rows", async () => {
-    mocks.rpc.mockResolvedValue({
+    mockRpc({
       data: [
         rpcRow(),
         rpcRow({ business_name: "Duplicate Health Dental" }),

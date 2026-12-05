@@ -10,8 +10,12 @@ import { subscriptionPlanSchema } from "@/lib/billing/planSchema";
 import { assertApprovedChatOnlyStripePrice } from "./chatOnlyPrice";
 import {
   completeChatOnlyCheckoutAttempt,
-  expireChatOnlyCheckoutAttempt,
+  expireChatOnlyCheckoutAttemptUnlessSubscribed,
 } from "./chatOnlyCheckoutAttempt.server";
+import {
+  closeUnpaidChatOnlyAttemptAfterSubscriptionEnd,
+  closeUnpaidChatOnlyAttemptIfFinished,
+} from "./chatOnlyAttemptRetirement.server";
 import type { SubscriptionPlan } from "@/types/database";
 import { prepareVoiceSubscription, type VoiceSubscriptionSnapshot } from "./voiceSubscription.server";
 import { synchronizeTextingUpgradeSubscription } from "./textingUpgrade.server";
@@ -132,13 +136,30 @@ export async function syncExpiredCheckoutSession(
 
   const binding = requireChatOnlyCheckoutBinding(session, "expired");
 
-  await expireChatOnlyCheckoutAttempt({
+  // An attempt with no subscription expires here, as always. An attempt that
+  // holds a subscription (a first payment was tried and did not succeed)
+  // cannot simply expire, and the notice is acknowledged instead of failing.
+  // Any other refusal still throws.
+  const expiry = await expireChatOnlyCheckoutAttemptUnlessSubscribed({
     businessId: binding.businessId,
     attemptId: binding.attemptId,
     sessionId: session.id,
     requestFingerprint: binding.requestFingerprint,
     sessionExpiresAt: binding.sessionExpiresAt,
   });
+  if (expiry.outcome === "held_by_subscription") {
+    // Usually Stripe has not closed that subscription yet, and this changes
+    // nothing: the attempt is closed later, when Stripe reports the
+    // subscription finished (see syncStripeSubscription) or by the retry
+    // sweep. But if Stripe already reports it finished, this notice may be
+    // the last one that will ever arrive, so the same guarded close is tried
+    // now. It re-reads everything from Stripe and never throws.
+    await closeUnpaidChatOnlyAttemptIfFinished({
+      businessId: binding.businessId,
+      attemptId: binding.attemptId,
+      subscriptionId: expiry.subscriptionId,
+    });
+  }
   return true;
 }
 
@@ -237,17 +258,34 @@ function isUuid(value: string): boolean {
   );
 }
 
+type SyncStripeSubscriptionOptions = {
+  businessId?: string | null;
+  checkoutSessionId?: string | null;
+  setupFeePaidAt?: string | null;
+  setupFeePriceId?: string | null;
+  expectedPlan?: SubscriptionPlan;
+  /** The explicit refresh orchestrator runs registration once after billing sync. */
+  deferTextingUpgradeRegistration?: boolean;
+};
+
 export async function syncStripeSubscription(
   subscription: Stripe.Subscription,
-  options: {
-    businessId?: string | null;
-    checkoutSessionId?: string | null;
-    setupFeePaidAt?: string | null;
-    setupFeePriceId?: string | null;
-    expectedPlan?: SubscriptionPlan;
-    /** The explicit refresh orchestrator runs registration once after billing sync. */
-    deferTextingUpgradeRegistration?: boolean;
-  } = {},
+  options: SyncStripeSubscriptionOptions = {},
+): Promise<SyncedCheckout | null> {
+  const result = await recordStripeSubscription(subscription, options);
+  // Runs only after the subscription itself was recorded without error. For
+  // anything but a finished Chat Only subscription this is one status test.
+  // It never throws, so it cannot turn a recorded event into a failed one.
+  // A completed Checkout (checkoutSessionId given) settles its own attempt.
+  if (!options.checkoutSessionId) {
+    await closeUnpaidChatOnlyAttemptAfterSubscriptionEnd(subscription);
+  }
+  return result;
+}
+
+async function recordStripeSubscription(
+  subscription: Stripe.Subscription,
+  options: SyncStripeSubscriptionOptions,
 ): Promise<SyncedCheckout | null> {
   // Preserve unconditional status validation. Commercial voice additionally
   // versions a fresh provider read, so event arrival order cannot mint minutes.

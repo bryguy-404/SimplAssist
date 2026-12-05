@@ -12,6 +12,7 @@ vi.mock("@/lib/supabase/client", () => ({
 }));
 
 import AIPersonalityForm, {
+  GoalLinkTooLongError,
   saveAIPersonalitySettings,
   type AIPersonalityData,
 } from "./AIPersonalityForm";
@@ -25,7 +26,8 @@ const AUTHORITATIVE_COPY = [
 
 function renderForm(
   initialPrimaryGoal: PrimaryGoal | null,
-  initialGoalUrl: string | null = null
+  initialGoalUrl: string | null = null,
+  linkLimitApplies?: boolean
 ): string {
   return renderToStaticMarkup(
     <AIPersonalityForm
@@ -33,6 +35,7 @@ function renderForm(
       businessName="Example Business"
       initialPrimaryGoal={initialPrimaryGoal}
       initialGoalUrl={initialGoalUrl}
+      linkLimitApplies={linkLimitApplies}
       onNext={vi.fn()}
       onBack={vi.fn()}
     />
@@ -326,6 +329,137 @@ describe("saveAIPersonalitySettings", () => {
       "businesses:eq",
     ]);
     expect(onNext).not.toHaveBeenCalled();
+  });
+
+  // "Example Business" (16 characters) leaves 152 characters for the link.
+  const linkOf = (length: number) =>
+    `https://example.com/${"a".repeat(length - "https://example.com/".length)}`;
+
+  it("saves the longest website link that fits next to the business name", async () => {
+    const writes = makeSaveClient();
+    const onNext = vi.fn();
+
+    await saveAIPersonalitySettings({
+      supabase: writes.client,
+      businessId: "business-1",
+      businessName: "Example Business",
+      data: dataFor("signup", linkOf(152)),
+      onNext,
+    });
+
+    expect(writes.updates[0]?.payload).toMatchObject({ goal_url: linkOf(152) });
+    expect(onNext).toHaveBeenCalledOnce();
+  });
+
+  it("refuses a link one character too long before writing anything", async () => {
+    const writes = makeSaveClient();
+    const onNext = vi.fn();
+
+    const failure = await saveAIPersonalitySettings({
+      supabase: writes.client,
+      businessId: "business-1",
+      businessName: "Example Business",
+      data: dataFor("signup", linkOf(153)),
+      onNext,
+    }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(GoalLinkTooLongError);
+    expect((failure as Error).message).toBe(
+      "Your website link is too long. Use a link with 152 characters or fewer."
+    );
+    expect(writes.events).toEqual([]);
+    expect(writes.updates).toEqual([]);
+    expect(onNext).not.toHaveBeenCalled();
+  });
+
+  it("does not apply the link limit to a booking goal that keeps an old link", async () => {
+    const writes = makeSaveClient();
+
+    await saveAIPersonalitySettings({
+      supabase: writes.client,
+      businessId: "business-1",
+      businessName: "Example Business",
+      data: dataFor("book", linkOf(400)),
+      onNext: vi.fn(),
+    });
+
+    expect(writes.updates[0]?.payload).toMatchObject({ primary_goal: "book" });
+  });
+
+  it("saves a link of any length for a Chat Only signup", async () => {
+    const writes = makeSaveClient();
+    const onNext = vi.fn();
+
+    await saveAIPersonalitySettings({
+      supabase: writes.client,
+      businessId: "business-1",
+      businessName: "Example Business",
+      linkLimitApplies: false,
+      data: dataFor("signup", linkOf(400)),
+      onNext,
+    });
+
+    expect(writes.updates[0]?.payload).toMatchObject({
+      primary_goal: "signup",
+      goal_url: linkOf(400),
+    });
+    expect(onNext).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the limit when the caller does not say which plan this is", async () => {
+    const writes = makeSaveClient();
+
+    await expect(
+      saveAIPersonalitySettings({
+        supabase: writes.client,
+        businessId: "business-1",
+        businessName: "Example Business",
+        data: dataFor("signup", linkOf(400)),
+        onNext: vi.fn(),
+      })
+    ).rejects.toBeInstanceOf(GoalLinkTooLongError);
+    expect(writes.updates).toEqual([]);
+  });
+});
+
+describe("AIPersonalityForm website link length", () => {
+  const linkOf = (length: number) =>
+    `https://example.com/${"a".repeat(length - "https://example.com/".length)}`;
+
+  it("explains the limit and blocks Next while the link is too long", () => {
+    const markup = renderForm("signup", linkOf(153));
+
+    expect(markup).toContain(
+      "Your website link is too long. Use a link with 152 characters or fewer."
+    );
+    expect(submitButton(markup)).toContain('disabled=""');
+  });
+
+  it("shows nothing extra and allows Next when the link fits", () => {
+    const markup = renderForm("signup", linkOf(152));
+
+    expect(markup).not.toContain("Your website link is too long");
+    expect(submitButton(markup)).not.toContain('disabled=""');
+  });
+
+  it("ignores a long retained link while the goal is booking", () => {
+    const markup = renderForm("book", linkOf(400));
+
+    expect(markup).not.toContain("Your website link is too long");
+  });
+
+  it("does not limit a Chat Only signup, which files no carrier campaign", () => {
+    const markup = renderForm("signup", linkOf(400), false);
+
+    expect(markup).not.toContain("Your website link is too long");
+    expect(submitButton(markup)).not.toContain('disabled=""');
+  });
+
+  it("limits a texting signup with the same link", () => {
+    const markup = renderForm("signup", linkOf(400), true);
+
+    expect(markup).toContain("Your website link is too long");
+    expect(submitButton(markup)).toContain('disabled=""');
   });
 });
 

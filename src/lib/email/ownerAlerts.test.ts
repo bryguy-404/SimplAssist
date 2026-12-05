@@ -152,6 +152,28 @@ describe("calendar disconnected alert", () => {
     expect(message.text).toContain("connection for Acme Plumbing");
     expect(message.text).toContain("saved for you to review");
     expect(message.text).toContain("https://simplassist.com/settings");
+    expect(message.text).not.toContain("same Google account");
+  });
+
+  it("asks for the same Google account when the connection had to stay in place", async () => {
+    const { sendCalendarDisconnectedEmail } = await import("./ownerAlerts");
+
+    await expect(
+      sendCalendarDisconnectedEmail({
+        businessId: BUSINESS_ID,
+        connectionKept: true,
+      }),
+    ).resolves.toBe(true);
+
+    const message = sentMessage();
+    expect(message.subject).toBe("Your Google Calendar needs reconnecting");
+    expect(message.text).toContain("connection for Acme Plumbing");
+    expect(message.text).toContain(
+      "using the same Google account as before: https://simplassist.com/settings",
+    );
+    expect(message.html).toContain(
+      '<a href="https://simplassist.com/settings">',
+    );
   });
 });
 

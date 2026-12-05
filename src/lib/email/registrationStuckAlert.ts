@@ -2,8 +2,8 @@ import "server-only";
 
 import { getCanonicalAppOrigin } from "@/lib/branding/defaultBrand";
 import { supabaseAdmin } from "@/lib/supabase/admin";
-import { SUPPORT_EMAIL } from "@/lib/support/constants";
 import { resolveBusinessEmailBrand } from "./businessEmailBrand.server";
+import { internalAlertRecipients } from "./internalAlertRecipients";
 import { sendBusinessEmail } from "./sender";
 
 /**
@@ -36,15 +36,6 @@ export type RegistrationStuckAlertInput = {
       reason: string;
     }
 );
-
-function alertRecipients(): string[] {
-  const configured =
-    process.env.A2P_REVIEW_EMAIL ?? process.env.SUPPORT_EMAIL ?? SUPPORT_EMAIL;
-  return configured
-    .split(",")
-    .map((email) => email.trim().toLowerCase())
-    .filter(Boolean);
-}
 
 function escapeHtml(value: string): string {
   return value
@@ -91,7 +82,7 @@ function explanationLines(input: RegistrationStuckAlertInput): string[] {
 export async function sendRegistrationStuckAlertEmail(
   input: RegistrationStuckAlertInput
 ): Promise<boolean> {
-  const recipients = alertRecipients();
+  const recipients = internalAlertRecipients();
   if (recipients.length === 0) {
     console.warn("[email:registrationStuck] no recipients configured, skipping");
     return false;

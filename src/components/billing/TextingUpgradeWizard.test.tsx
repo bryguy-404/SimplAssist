@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 vi.mock("next/link", () => ({ default: ({ children, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => <a {...props}>{children}</a> }));
 vi.mock("@/components/branding/BrandProvider", () => ({ useBrand: () => ({ name: "SimplAssist" }) }));
-import Wizard, { TextingUpgradePrice, CommonSetupRepair, textingUpgradeErrorMessage } from "./TextingUpgradeWizard";
+import Wizard, { TextingUpgradePrice, CommonSetupRepair, TextingUpgradeErrorNotice, TextingUpgradeLinkFixNotice, textingUpgradeErrorMessage } from "./TextingUpgradeWizard";
 import { textingUpgradeEntryLabel } from "./TextingUpgradeEntry";
 import type { TextingUpgradeState } from "@/lib/billing/textingUpgrade";
 const state = {
@@ -55,6 +55,50 @@ describe("Add texting customer review", () => {
     expect(textingUpgradeEntryLabel({ ...state, upgrade: { ...state.upgrade!, state: "carrier_pending" } })).toBe("View texting status");
     expect(textingUpgradeEntryLabel({ ...state, upgrade: null })).toBe("Add texting");
     expect(textingUpgradeEntryLabel({ ...state, upgrade: null, enabled: false })).toBeNull();
+  });
+  it("sends a discounted subscription to support instead of offering a refresh", () => {
+    const message = textingUpgradeErrorMessage("texting_upgrade_discount_unsupported");
+    expect(message).toContain("has a discount"); expect(message).toContain("support@simplassist.com"); expect(message).not.toContain("Refresh");
+    const html = renderToStaticMarkup(<TextingUpgradeErrorNotice message={message} busy={false} onRefresh={vi.fn()} />);
+    expect(html).toContain('role="alert"'); expect(html).toContain('href="/support?category=billing"'); expect(html).toContain("Contact support");
+    expect(html).not.toContain("Refresh status");
+  });
+  it("keeps the refresh button for every other error", () => {
+    const html = renderToStaticMarkup(<TextingUpgradeErrorNotice message={textingUpgradeErrorMessage("texting_upgrade_source_changed")} busy={false} onRefresh={vi.fn()} />);
+    expect(html).toContain("Refresh status"); expect(html).not.toContain('href="/support');
+  });
+  describe("website link that cannot be filed", () => {
+    const LINK_ERROR = "Your website link is too long. Use a link with 158 characters or fewer.";
+    const stopped = (error: string | null, upgradeState = "carrier_pending", paidAt: string | null = "2026-09-23T00:00:00.000Z") => ({
+      ...state, currentStep: "status" as const, paymentStatus: "paid" as const,
+      registration: { ...state.registration, status: "failed", error },
+      upgrade: { ...state.upgrade!, state: upgradeState, paidAt },
+      actions: { ...state.actions, canConfirm: false, canCancel: false },
+    }) as unknown as TextingUpgradeState;
+    it("tells a paid customer what to change, where, and that they are not charged again", () => {
+      const html = renderToStaticMarkup(<Wizard initialState={stopped(LINK_ERROR)} />);
+      expect(html).toContain('role="alert"');
+      expect(html).toContain("Your website link needs a change before texting setup can continue.");
+      expect(html).toContain(LINK_ERROR);
+      expect(html).toContain('href="/settings#main-goal"');
+      expect(html).toContain("You will not be charged again.");
+      expect(html).toContain("Refresh status");
+      expect(html).not.toContain("Confirm upgrade and pay");
+    });
+    it("also covers a link that is missing or not a valid https link", () => {
+      const html = renderToStaticMarkup(<TextingUpgradeLinkFixNotice state={stopped("Add a valid HTTPS website link for your primary goal before retrying SMS registration.")} />);
+      expect(html).toContain('href="/settings#main-goal"');
+    });
+    it("stays hidden for any other registration problem or when there is none", () => {
+      expect(renderToStaticMarkup(<TextingUpgradeLinkFixNotice state={stopped("Carrier registration could not be submitted.")} />)).toBe("");
+      expect(renderToStaticMarkup(<TextingUpgradeLinkFixNotice state={stopped(null)} />)).toBe("");
+      expect(renderToStaticMarkup(<TextingUpgradeLinkFixNotice state={state} />)).toBe("");
+    });
+    it("stays hidden before payment and once support or activation has taken over", () => {
+      expect(renderToStaticMarkup(<TextingUpgradeLinkFixNotice state={stopped(LINK_ERROR, "draft", null)} />)).toBe("");
+      expect(renderToStaticMarkup(<TextingUpgradeLinkFixNotice state={stopped(LINK_ERROR, "support_required")} />)).toBe("");
+      expect(renderToStaticMarkup(<TextingUpgradeLinkFixNotice state={stopped(LINK_ERROR, "activated")} />)).toBe("");
+    });
   });
   it("does not expose arbitrary server details in error copy", () => {
     expect(textingUpgradeErrorMessage("sensitive SQL error")).not.toContain("SQL");

@@ -389,6 +389,22 @@ describe("operator notification business branding", () => {
     expect(message.text).toContain(`Email sender: ${PARTNER_BRAND.from}`);
   });
 
+  it("sends A2P review mail to the support inbox when the operator variable is empty, instead of going silent", async () => {
+    vi.stubEnv("A2P_REVIEW_EMAIL", "");
+    vi.stubEnv("SUPPORT_EMAIL", "");
+
+    await sendA2pRiskReviewEmail({
+      businessId: BUSINESS_ID,
+      businessName: "Acme Plumbing",
+      websiteUrl: null,
+      inputHash: "risk-hash",
+      findings: [],
+      message: "Manual review is required.",
+    });
+
+    expect(sentMessage().message.to).toEqual([SUPPORT_EMAIL]);
+  });
+
   it("suppresses A2P mail when assignment resolution fails", async () => {
     vi.stubEnv("A2P_REVIEW_EMAIL", "risk@simplassist.com");
     mocks.resolveBusinessEmailBrand.mockRejectedValue(

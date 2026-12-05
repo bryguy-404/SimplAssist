@@ -36,6 +36,9 @@ export type CalendarEventCreationState =
 interface CalendarViewProps {
   isConnected: boolean;
   googleEmail: string | null;
+  /** The saved connection is one Google has rejected. The page shows the
+   *  reconnect control; this view only explains why it is empty. */
+  needsReconnect?: boolean;
   eventCreationState?: CalendarEventCreationState;
   /** Dev-only demo mode (/demo routes): seed events and skip the Google
    *  Calendar fetch entirely. Real dashboard callers never pass this. */
@@ -95,6 +98,7 @@ function formatMonthYear(date: Date): string {
 export default function CalendarView({
   isConnected: initialConnected,
   googleEmail,
+  needsReconnect = false,
   eventCreationState = "available",
   demoEvents,
 }: CalendarViewProps) {
@@ -254,6 +258,34 @@ export default function CalendarView({
     const now = new Date();
     setCurrentMonth(new Date(now.getFullYear(), now.getMonth(), 1));
     setSelectedDate(now);
+  }
+
+  // Saved connection Google has rejected: the page above carries the
+  // reconnect control, so this only says why no appointments are showing.
+  if (!connected && needsReconnect) {
+    return (
+      <div className="space-y-4">
+        {creationUnavailableNotice}
+        <div className={`p-10 text-center ${card}`}>
+          <div
+            className={`w-16 h-16 mx-auto mb-4 grid place-items-center ${orangeAccentIcon}`}
+          >
+            <CalendarDays className="w-8 h-8 text-[var(--brand-accent)] dark:text-[var(--brand-accent-dark)]" />
+          </div>
+          <h3 className={`text-lg font-bold mb-2 ${ink}`}>
+            Google Calendar needs reconnecting
+          </h3>
+          <p className={`max-w-md mx-auto ${body}`}>
+            Your appointments will show here again once you reconnect.
+            {googleEmail && (
+              <span className="block mt-1 text-sm">
+                Connected account: {googleEmail}
+              </span>
+            )}
+          </p>
+        </div>
+      </div>
+    );
   }
 
   // Not connected state

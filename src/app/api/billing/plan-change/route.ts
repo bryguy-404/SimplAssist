@@ -1,3 +1,4 @@
+import { withErrorReporting } from "@/lib/monitoring/withErrorReporting";
 import { ServiceAgreementError } from "@/lib/agreements/errors";
 import { serviceAgreementFailure } from "@/lib/agreements/response";
 import { NextRequest, NextResponse } from "next/server";
@@ -16,7 +17,7 @@ function failure(error: unknown) {
 async function context() {
   return requireWorkspaceRouteAccess();
 }
-export async function GET(request: NextRequest) {
+async function handleGet(request: NextRequest) {
   const workspace = await context();
   if (!workspace.ok) return workspace.response;
   const value = request.nextUrl.searchParams.get("operationId");
@@ -24,7 +25,7 @@ export async function GET(request: NextRequest) {
   try { return NextResponse.json({ change: await readSmsBillingChange(workspace.access.business.id, workspace.access.user.id, value ?? undefined) }, { headers: { "Cache-Control": "no-store" } }); }
   catch (error) { return failure(error); }
 }
-export async function POST(request: NextRequest) {
+async function handlePost(request: NextRequest) {
   const workspace = await context();
   if (!workspace.ok) return workspace.response;
   const parsed = previewSchema.safeParse(await request.json().catch(() => null));
@@ -32,7 +33,7 @@ export async function POST(request: NextRequest) {
   try { return NextResponse.json({ change: await previewSmsPlanChange(workspace.access.business.id, workspace.access.user.id, parsed.data.plan) }); }
   catch (error) { return failure(error); }
 }
-export async function PATCH(request: NextRequest) {
+async function handlePatch(request: NextRequest) {
   const workspace = await context();
   if (!workspace.ok) return workspace.response;
   const parsed = confirmationSchema.safeParse(await request.json().catch(() => null));
@@ -40,7 +41,7 @@ export async function PATCH(request: NextRequest) {
   try { return NextResponse.json({ change: await confirmSmsPlanChange(workspace.access.business.id, workspace.access.user.id, parsed.data.operationId, parsed.data.serviceAgreement) }); }
   catch (error) { return failure(error); }
 }
-export async function DELETE(request: NextRequest) {
+async function handleDelete(request: NextRequest) {
   const workspace = await context();
   if (!workspace.ok) return workspace.response;
   const parsed = operationSchema.safeParse(await request.json().catch(() => null));
@@ -50,3 +51,10 @@ export async function DELETE(request: NextRequest) {
     return NextResponse.json({ canceled: true });
   } catch (error) { return failure(error); }
 }
+
+// Staff are emailed when this route crashes or keeps answering with a server
+// error (rate-limited; see src/lib/monitoring).
+export const GET = withErrorReporting("billing/plan-change", handleGet);
+export const POST = withErrorReporting("billing/plan-change", handlePost);
+export const PATCH = withErrorReporting("billing/plan-change", handlePatch);
+export const DELETE = withErrorReporting("billing/plan-change", handleDelete);

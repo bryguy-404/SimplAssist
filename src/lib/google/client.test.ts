@@ -8,12 +8,14 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(),
   eq: vi.fn(),
   maybeSingle: vi.fn(),
-  sendCalendarDisconnectedEmail: vi.fn(),
+  recordReconnectNeeded: vi.fn(),
+  notifyReconnectNeeded: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
-vi.mock("@/lib/email/ownerAlerts", () => ({
-  sendCalendarDisconnectedEmail: mocks.sendCalendarDisconnectedEmail,
+vi.mock("./reconnectNotice.server", () => ({
+  recordGoogleCalendarReconnectNeeded: mocks.recordReconnectNeeded,
+  notifyGoogleCalendarReconnectNeeded: mocks.notifyReconnectNeeded,
 }));
 vi.mock("@/lib/supabase/admin", () => ({
   supabaseAdmin: { from: mocks.from, rpc: mocks.rpc },
@@ -32,7 +34,8 @@ const STATE = Buffer.alloc(32, 0x4a).toString("base64url");
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.sendCalendarDisconnectedEmail.mockResolvedValue(true);
+  mocks.recordReconnectNeeded.mockResolvedValue(true);
+  mocks.notifyReconnectNeeded.mockResolvedValue(undefined);
   vi.stubEnv("NEXT_PUBLIC_APP_URL", CANONICAL_ORIGIN);
   vi.stubEnv("GOOGLE_REDIRECT_URI", CALLBACK);
   vi.stubEnv("GOOGLE_CLIENT_ID", "google-client-id");
@@ -197,7 +200,30 @@ describe("bounded Google credential loading", () => {
       getAuthenticatedClient("00000000-0000-4000-8000-000000000001"),
     ).rejects.toThrow("Google Calendar credential refresh is unavailable");
     expect(mocks.rpc).not.toHaveBeenCalled();
-    expect(mocks.sendCalendarDisconnectedEmail).not.toHaveBeenCalled();
+    expect(mocks.recordReconnectNeeded).not.toHaveBeenCalled();
+    expect(mocks.notifyReconnectNeeded).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a timeout", new Error("Google authentication timed out")],
+    ["throttling", { response: { status: 429, data: { error: "rate_limited" } } }],
+    ["a different 400", { response: { status: 400, data: { error: "invalid_request" } } }],
+    ["a rejected app credential", { response: { status: 401, data: { error: "invalid_client" } } }],
+  ])("never treats %s as a disconnect", async (_label, failure) => {
+    mocks.maybeSingle.mockResolvedValue({
+      data: token(new Date(Date.now() + 60_000).toISOString()),
+      error: null,
+    });
+    vi.spyOn(OAuth2Client.prototype, "refreshAccessToken").mockRejectedValue(
+      failure,
+    );
+
+    await expect(
+      getAuthenticatedClient("00000000-0000-4000-8000-000000000001"),
+    ).rejects.toThrow("Google Calendar credential refresh is unavailable");
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.recordReconnectNeeded).not.toHaveBeenCalled();
+    expect(mocks.notifyReconnectNeeded).not.toHaveBeenCalled();
   });
 
   it("conditionally removes only the unchanged token on invalid_grant", async () => {
@@ -221,10 +247,89 @@ describe("bounded Google credential loading", () => {
           "00000000-0000-4000-8000-000000000099",
       },
     );
-    expect(mocks.sendCalendarDisconnectedEmail).toHaveBeenCalledOnce();
-    expect(mocks.sendCalendarDisconnectedEmail).toHaveBeenCalledWith({
+    expect(mocks.recordReconnectNeeded).toHaveBeenCalledWith({
       businessId: "00000000-0000-4000-8000-000000000001",
+      credentialVersion: "00000000-0000-4000-8000-000000000099",
     });
+    // The fact is saved before the credential is removed, so a crash between
+    // the two steps cannot lose the owner's notice.
+    expect(mocks.recordReconnectNeeded.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.rpc.mock.invocationCallOrder[0],
+    );
+    expect(mocks.notifyReconnectNeeded).toHaveBeenCalledOnce();
+    expect(mocks.notifyReconnectNeeded).toHaveBeenCalledWith({
+      businessId: "00000000-0000-4000-8000-000000000001",
+      connectionKept: false,
+      recorded: true,
+    });
+  });
+
+  it("tells the owner when the rejected credential must stay because bookings are in progress", async () => {
+    mocks.maybeSingle.mockResolvedValue({
+      data: token(new Date(Date.now() + 60_000).toISOString()),
+      error: null,
+    });
+    vi.spyOn(OAuth2Client.prototype, "refreshAccessToken").mockRejectedValue({
+      response: { status: 400, data: { error: "invalid_grant" } },
+    });
+    mocks.rpc.mockResolvedValueOnce({
+      data: null,
+      error: { code: "55P03", message: "calendar_provider_operation_busy" },
+    });
+
+    await expect(
+      getAuthenticatedClient("00000000-0000-4000-8000-000000000001"),
+    ).resolves.toBeNull();
+    expect(mocks.recordReconnectNeeded).toHaveBeenCalledWith({
+      businessId: "00000000-0000-4000-8000-000000000001",
+      credentialVersion: "00000000-0000-4000-8000-000000000099",
+    });
+    expect(mocks.notifyReconnectNeeded).toHaveBeenCalledOnce();
+    expect(mocks.notifyReconnectNeeded).toHaveBeenCalledWith({
+      businessId: "00000000-0000-4000-8000-000000000001",
+      connectionKept: true,
+      recorded: true,
+    });
+  });
+
+  it("still removes the credential and passes the failure on when the notice cannot be recorded", async () => {
+    mocks.recordReconnectNeeded.mockResolvedValue(false);
+    mocks.maybeSingle.mockResolvedValue({
+      data: token(new Date(Date.now() + 60_000).toISOString()),
+      error: null,
+    });
+    vi.spyOn(OAuth2Client.prototype, "refreshAccessToken").mockRejectedValue({
+      response: { status: 400, data: { error: "invalid_grant" } },
+    });
+    mocks.rpc.mockResolvedValueOnce({ data: true, error: null });
+
+    await expect(
+      getAuthenticatedClient("00000000-0000-4000-8000-000000000001"),
+    ).resolves.toBeNull();
+    expect(mocks.notifyReconnectNeeded).toHaveBeenCalledWith({
+      businessId: "00000000-0000-4000-8000-000000000001",
+      connectionKept: false,
+      recorded: false,
+    });
+  });
+
+  it("does not notify when fencing the credential fails for another reason", async () => {
+    mocks.maybeSingle.mockResolvedValue({
+      data: token(new Date(Date.now() + 60_000).toISOString()),
+      error: null,
+    });
+    vi.spyOn(OAuth2Client.prototype, "refreshAccessToken").mockRejectedValue({
+      response: { status: 400, data: { error: "invalid_grant" } },
+    });
+    mocks.rpc.mockResolvedValueOnce({
+      data: null,
+      error: { code: "XX000", message: "database unavailable" },
+    });
+
+    await expect(
+      getAuthenticatedClient("00000000-0000-4000-8000-000000000001"),
+    ).rejects.toThrow("Failed to fence an invalid Google Calendar credential");
+    expect(mocks.notifyReconnectNeeded).not.toHaveBeenCalled();
   });
 
   it("does not notify the owner when another request already removed the credential", async () => {
@@ -242,7 +347,7 @@ describe("bounded Google credential loading", () => {
     await expect(
       getAuthenticatedClient("00000000-0000-4000-8000-000000000001"),
     ).resolves.toBeNull();
-    expect(mocks.sendCalendarDisconnectedEmail).not.toHaveBeenCalled();
+    expect(mocks.notifyReconnectNeeded).not.toHaveBeenCalled();
   });
 
   it("discards stale refreshed credentials and reloads an OAuth replacement after CAS loss", async () => {

@@ -18,6 +18,8 @@ import { primaryCtaInlineClass, secondaryCtaClass } from "@/lib/glass";
 import { card, statusWarning } from "@/lib/theme-v2/theme";
 import { supportHref } from "@/lib/support/constants";
 import { formatPhoneForDisplay } from "@/lib/phone/display";
+import { TEXTING_UPGRADE_DISCOUNT_CODE, TEXTING_UPGRADE_DISCOUNT_MESSAGE } from "@/lib/stripe/textingUpgradeDiscount";
+import { isFixableSignupLinkError } from "@/lib/messaging/registration/signupLinkLimit";
 
 const ENDPOINT = "/api/billing/texting-upgrade";
 const labels: Record<TextingUpgradeStep, string> = { plan: "Choose plan", business: "Business details", verification: "Business verification", use_case: "Texting details", phone: "Phone number", review: "Review and pay", status: "Texting status" };
@@ -31,6 +33,7 @@ const errorMessages: Record<string, string> = {
   texting_upgrade_invalid_use_case: "Check your texting descriptions, sample messages, opt-in wording, and eligibility answers.",
   texting_upgrade_locked: "Your upgrade has moved forward. Refresh its status before making another change.",
   texting_upgrade_source_changed: "Your subscription or setup changed. Refresh and review the current details.",
+  [TEXTING_UPGRADE_DISCOUNT_CODE]: TEXTING_UPGRADE_DISCOUNT_MESSAGE,
   texting_upgrade_incomplete: "Finish all texting setup steps before reviewing payment.",
   texting_upgrade_verification_required: "Finish business verification before texting details.",
   texting_upgrade_use_case_required: "Finish texting details and eligibility review before choosing a number.",
@@ -41,6 +44,30 @@ const errorMessages: Record<string, string> = {
 };
 export function textingUpgradeErrorMessage(code: unknown): string {
   return typeof code === "string" && errorMessages[code] ? errorMessages[code] : "We couldn't finish that request. Your saved setup is retained. Refresh the status before trying another payment.";
+}
+/**
+ * The wizard's error banner. Refreshing cannot remove a discount, so that one
+ * error offers support instead of the usual "Refresh status".
+ */
+export function TextingUpgradeErrorNotice({ message, busy, onRefresh }: { message: string; busy: boolean; onRefresh: () => void }) {
+  return <div role="alert" className={`rounded-xl p-4 ${statusWarning}`}><p>{message}</p>{message === TEXTING_UPGRADE_DISCOUNT_MESSAGE
+    ? <Link className={`${secondaryCtaClass} mt-3`} href={supportHref("billing")}>Contact support</Link>
+    : <button className={`${secondaryCtaClass} mt-3`} disabled={busy} onClick={onRefresh}>Refresh status</button>}</div>;
+}
+/**
+ * Shown on the status step when carrier registration stopped because the
+ * "Go to my website" link cannot be filed. A Chat Only business may have saved
+ * a link of any length, so this is where it finds out. The link is changed in
+ * Settings; "Refresh status" then starts registration again. No second payment.
+ */
+export function TextingUpgradeLinkFixNotice({ state }: { state: TextingUpgradeState }) {
+  const error = state.registration?.error;
+  if (!state.upgrade?.paidAt || state.upgrade.state !== "carrier_pending" || !isFixableSignupLinkError(error)) return null;
+  return <div role="alert" className={`rounded-xl p-4 ${statusWarning}`}>
+    <p className="font-medium">Your website link needs a change before texting setup can continue.</p>
+    <p className="mt-1">{error}</p>
+    <p className="mt-1">Change the link in <Link className="underline" href="/settings#main-goal">Settings</Link>, then come back here and choose Refresh status. You will not be charged again.</p>
+  </div>;
 }
 export function nextTextingUpgradeStep(step: TextingUpgradeStep): TextingUpgradeStep {
   return TEXTING_UPGRADE_STEPS[Math.min(TEXTING_UPGRADE_STEPS.indexOf(step) + 1, TEXTING_UPGRADE_STEPS.length - 1)];
@@ -129,7 +156,7 @@ export default function TextingUpgradeWizard({ initialState }: { initialState?: 
       <h1 className="text-2xl font-bold">Add texting</h1>
       <Link className={secondaryCtaClass} href="/dashboard">Return to dashboard</Link>
     </div>
-    {error && <div role="alert" className={`rounded-xl p-4 ${statusWarning}`}><p>{error}</p><button className={`${secondaryCtaClass} mt-3`} disabled={busy} onClick={() => perform(() => requestState())}>Refresh status</button></div>}
+    {error && <TextingUpgradeErrorNotice message={error} busy={busy} onRefresh={() => perform(() => requestState())} />}
     {!state ? <p role="status">{error ? "Your setup could not be loaded." : "Loading your texting setup…"}</p> : <>
       <p className="text-sm">{state.upgrade?.paidAt ? "Your business information and conversations stay in this account. Follow your texting upgrade status here." : "Your existing business information and conversations stay in this account. Setup does not charge you. Payment comes after your final review."}</p>
       {state.availableServicePlan === "chat_only" && state.upgrade?.state !== "activated" && <p className={`rounded-xl p-4 text-sm ${statusWarning}`}>Your current Chat Only service, including the same 200 AI replies per month, stays available while texting is being set up and reviewed. It is not an additional free allowance. After payment, the higher subscription price starts before carrier approval.</p>}
@@ -174,6 +201,7 @@ export default function TextingUpgradeWizard({ initialState }: { initialState?: 
         {step === "status" && <div className="space-y-4">
           <h2 className="text-xl font-semibold">{state.upgrade?.state === "activated" ? "Your texting plan is active" : state.upgrade?.state === "payment_pending" ? "Payment confirmation" : state.upgrade?.state === "support_required" ? "Registration needs support" : "Carrier review and number activation"}</h2>
           {state.upgrade?.state === "activated" ? <p>{state.selectedPlan === "sms_only" ? "Starter is now active. Website chat and appointment scheduling have ended; your saved data remains in your account." : "Your new plan is active. You can keep using chat and start texting from your dashboard."}</p> : <p>{state.paymentStatus === "paid" ? state.availableServicePlan === "chat_only" ? "Your upgrade payment is confirmed. Texting remains unavailable until carrier and phone-number setup are complete. Your existing chat service remains available." : "Your upgrade payment is recorded. Contact support to resolve your current subscription or registration status." : "If you already paid, refresh the status to recover that payment. Do not start a separate subscription."}</p>}
+          <TextingUpgradeLinkFixNotice state={state} />
           {state.quote?.paymentUrl && <a className={primaryCtaInlineClass} href={state.quote.paymentUrl}>Complete payment</a>}
           <div className="flex flex-wrap gap-3">
             {state.actions.canRefresh && <button className={primaryCtaInlineClass} disabled={busy} onClick={() => perform(() => requestState("/refresh", {}))}>Refresh status</button>}

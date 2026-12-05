@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ from: vi.fn(), retrieve: vi.fn(), launch: vi.fn() }));
+const mocks = vi.hoisted(() => ({ from: vi.fn(), retrieve: vi.fn(), launch: vi.fn(), alertUnknown: vi.fn() }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/supabase/admin", () => ({ supabaseAdmin: { from: mocks.from } }));
 vi.mock("@/lib/messaging/client", () => ({ telnyx: { messaging10dlc: { brand: { retrieve: mocks.retrieve } } } }));
 vi.mock("@/lib/billing/launch", () => ({ attemptPaidLaunch: mocks.launch }));
+vi.mock("@/lib/messaging/registration/unrecognizedBrandStatusAlert", () => ({ alertUnrecognizedBrandStatus: mocks.alertUnknown }));
 import { continuePendingBrandRegistration, reconcilePendingBrandRegistrations } from "./continueRegistration.server";
 
 const row = { id: "business", telnyx_brand_id: "brand", brand_status: "pending", onboarding_last_saved_at: "2026-01-01T00:00:00Z", onboarding_registration_status: "submitted" };
@@ -58,6 +59,14 @@ describe("automatic brand continuation", () => {
     queue(ok([row]), ok({ id: row.id }));
     mocks.retrieve.mockResolvedValue({ brandId: "brand", status: "REGISTRATION_PENDING", identityStatus: "UNVERIFIED" });
     expect(await reconcilePendingBrandRegistrations()).toEqual({ checked: 1, failed: 0 });
+    expect(mocks.launch).not.toHaveBeenCalled();
+    expect(chains).toHaveLength(2);
+  });
+  it("tells staff when the provider reports a brand status the mapper does not know, and leaves the account pending", async () => {
+    queue(ok([row]), ok({ id: row.id }));
+    mocks.retrieve.mockResolvedValue({ brandId: "brand", status: "SOMETHING_NEW", identityStatus: "UNVERIFIED" });
+    expect(await reconcilePendingBrandRegistrations()).toEqual({ checked: 1, failed: 0 });
+    expect(mocks.alertUnknown).toHaveBeenCalledWith({ businessId: row.id, brandId: "brand", identityStatus: "UNVERIFIED", status: "SOMETHING_NEW", source: "status_check" });
     expect(mocks.launch).not.toHaveBeenCalled();
     expect(chains).toHaveLength(2);
   });

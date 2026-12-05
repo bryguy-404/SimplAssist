@@ -10,7 +10,10 @@ import {
   type AdminAccountFilterSearchParams,
 } from "@/lib/admin/accountFilters";
 import { getAdminBusinessLifecycle } from "@/lib/admin/accountLifecycle";
-import { loadAdminAccountHealthList } from "@/lib/admin/accountHealth.server";
+import {
+  ADMIN_ACCOUNT_HEALTH_LIST_CAP,
+  loadAdminAccountHealthList,
+} from "@/lib/admin/accountHealth.server";
 import { requireAdminUser } from "@/lib/admin/auth";
 import { loadAdminPartnerFilterOptions } from "@/lib/admin/partnerFilterOptions.server";
 import { AdminAccountFilters } from "./AdminAccountFilters";
@@ -19,8 +22,6 @@ import { AdminAccountRow } from "./AdminAccountRow";
 export const dynamic = "force-dynamic";
 
 const ACCOUNTS_PER_PAGE = 10;
-// The most accounts one load returns (see list_admin_business_health_v2).
-const ADMIN_ACCOUNT_LIST_CAP = 2000;
 
 export default async function AdminPage(
   {
@@ -92,7 +93,9 @@ export default async function AdminPage(
         filters={filters}
         partners={partnerOptions}
         visibleCount={records.length}
-        listIsCapped={records.length >= ADMIN_ACCOUNT_LIST_CAP}
+        // The loader reads every page the Data API will give it, so the only
+        // way to fall short of the full list is the RPC's own cap.
+        listIsCapped={records.length >= ADMIN_ACCOUNT_HEALTH_LIST_CAP}
       />
 
       <section className="space-y-3">

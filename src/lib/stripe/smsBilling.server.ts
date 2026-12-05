@@ -314,8 +314,14 @@ export async function previewSmsPlanChange(businessId: string, ownerId: string, 
   if (!isPlanAvailable(target)) throw new SmsBillingError("sms_billing_plan_unavailable");
   const current = await localSubscription(businessId);
   if (!current?.stripe_subscription_id || current.plan === "chat_only") throw new SmsBillingError("sms_billing_existing_subscription");
-  const sub = await stripe.subscriptions.retrieve(current.stripe_subscription_id);
+  let sub: Stripe.Subscription = await stripe.subscriptions.retrieve(current.stripe_subscription_id);
   assertSource(sub, businessId, current.stripe_customer_id, current.stripe_subscription_id);
+  // An earlier downgrade that already took effect may still have its finished
+  // schedule attached; detach it so it does not block this new change.
+  if (sub.schedule) {
+    sub = await releaseFinishedSmsDowngradeSchedule(sub);
+    assertSource(sub, businessId, current.stripe_customer_id, current.stripe_subscription_id);
+  }
   assertChangeable(sub);
   const item = sub.items.data[0];
   const sourcePlan = planFromStripePriceId(item.price.id);
@@ -571,10 +577,50 @@ export async function finishSmsDowngrade(sub: Stripe.Subscription): Promise<void
   const marker = sub.metadata.sms_billing_operation_id;
   if (!marker) return;
   const op = await operation(marker);
-  if (op.kind !== "downgrade" || op.state !== "scheduled" || sub.items.data[0]?.price.id !== op.target_price_id) return;
-  const { error } = await supabaseAdmin.rpc("complete_sms_billing_downgrade", { p_operation_id: op.id,
-    p_subscription_id: sub.id, p_period_start: iso(sub.items.data[0].current_period_start) });
-  if (error) throw new SmsBillingError("sms_billing_payment_sync_required", 503);
+  if (op.kind !== "downgrade" || sub.items.data[0]?.price.id !== op.target_price_id) return;
+  if (op.state === "scheduled") {
+    const { error } = await supabaseAdmin.rpc("complete_sms_billing_downgrade", { p_operation_id: op.id,
+      p_subscription_id: sub.id, p_period_start: iso(sub.items.data[0].current_period_start) });
+    if (error) throw new SmsBillingError("sms_billing_payment_sync_required", 503);
+  } else if (op.state !== "applied") return;
+  await releaseFinishedSmsDowngradeSchedule(sub, op);
+}
+
+/**
+ * A downgrade is delivered by a two-phase Stripe schedule whose second phase
+ * runs for one month. Once the lower price is live the schedule has done its
+ * job, but Stripe keeps it attached until that month ends, and an attached
+ * schedule blocks every other plan change (see assertChangeable). Releasing it
+ * leaves the subscription exactly as it is now and only detaches the schedule.
+ *
+ * Nothing is released unless Stripe itself shows this operation's own schedule
+ * sitting in its final phase at the downgraded price, so a downgrade that has
+ * not taken effect yet can never be cancelled from here. Failures are logged
+ * and never thrown: the next subscription event or plan-change attempt retries.
+ * Returns the subscription to keep working with (re-read after a release).
+ */
+export async function releaseFinishedSmsDowngradeSchedule(sub: Stripe.Subscription, known?: SmsBillingOperation): Promise<Stripe.Subscription> {
+  const scheduleId = id(sub.schedule);
+  const marker = sub.metadata?.sms_billing_operation_id;
+  if (!scheduleId || !marker) return sub;
+  try {
+    const op = known ?? await operation(marker);
+    if (op.id !== marker || op.kind !== "downgrade" || (op.state !== "applied" && op.state !== "scheduled") ||
+      op.business_id !== sub.metadata.business_id || op.expected_subscription_id !== sub.id ||
+      op.schedule_id !== scheduleId || sub.items.data[0]?.price.id !== op.target_price_id) return sub;
+    const schedule = await stripe.subscriptionSchedules.retrieve(scheduleId);
+    const last = schedule.phases[schedule.phases.length - 1];
+    if (schedule.status !== "active" || id(schedule.subscription) !== sub.id || schedule.metadata?.sms_billing_operation_id !== op.id ||
+      schedule.phases.length < 2 || !last || !schedule.current_phase || schedule.current_phase.start_date !== last.start_date ||
+      last.items.length !== 1 || id(last.items[0].price) !== op.target_price_id) return sub;
+    await stripe.subscriptionSchedules.release(scheduleId, {}, { idempotencyKey: `sms-release-applied:${op.id}` });
+    return await stripe.subscriptions.retrieve(sub.id);
+  } catch (error) {
+    console.error("[sms-billing] finished downgrade schedule was not released", {
+      subscriptionId: sub.id, scheduleId, operationId: marker,
+      error: error instanceof Error ? error.message : "unknown" });
+    return sub;
+  }
 }
 
 export async function expireSmsCheckout(session: Stripe.Checkout.Session): Promise<boolean> {

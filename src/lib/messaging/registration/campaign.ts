@@ -3,6 +3,12 @@ import { reviewConsentUrl } from "@/lib/reviews/consentCopy";
 import { ensureSignupReviewSmsKeywords } from "@/lib/reviews/signupKeywords.server";
 import { reviewSignupDescription, reviewSignupSamples } from "./reviewSignup";
 import { normalizeHttpsGoalUrl } from "@/lib/goals/primaryGoal";
+import {
+  buildSignupCampaignSample,
+  SIGNUP_LINK_INVALID_MESSAGE,
+  signupLinkTooLongMessage,
+  TELNYX_CAMPAIGN_SAMPLE_MAX_CHARACTERS,
+} from "./signupLinkLimit";
 import { telnyx } from "@/lib/messaging/client";
 import { BrandVerificationPendingError, isBrandVerificationPendingResponse } from "./pendingBrand";
 import {
@@ -42,7 +48,6 @@ const HELP_KEYWORDS = "HELP,INFO";
 const OPTOUT_KEYWORDS = "STOP,END,UNSUBSCRIBE,CANCEL,QUIT";
 const OPTIN_KEYWORDS = "START,SUBSCRIBE,YES";
 const TELNYX_BRAND_CAMPAIGN_CAP = 5;
-const TELNYX_CAMPAIGN_SAMPLE_MAX_CHARACTERS = 255;
 const TELNYX_BRAND_CAMPAIGN_CAP_MESSAGE =
   "This Telnyx brand is at Telnyx's campaign cap: it already has 5 campaigns, the maximum allowed per brand. SimplAssist cannot create the additional campaign required for this account. Use a different eligible brand or contact Telnyx Support before approving this link.";
 
@@ -153,11 +158,6 @@ function campaignRecoveryError(
   return new CampaignRegistrationError({ code, kind, message });
 }
 
-function cleanBusinessName(value: string): string {
-  const cleaned = value.trim();
-  return cleaned || "Your Business";
-}
-
 function buildGoalAwareCampaignFiling(input: {
   businessName: string;
   primaryGoal: PrimaryGoal | null;
@@ -181,7 +181,7 @@ function buildGoalAwareCampaignFiling(input: {
     throw campaignRecoveryError(
       "campaign_signup_goal_url_invalid",
       "permanent",
-      "Add a valid HTTPS website link for your primary goal before retrying SMS registration."
+      SIGNUP_LINK_INVALID_MESSAGE
     );
   }
 
@@ -197,12 +197,15 @@ function buildGoalAwareCampaignFiling(input: {
     };
   }
 
-  const signupSample = `Thanks for contacting ${cleanBusinessName(input.businessName)}. Here's the website link you requested: ${normalizedGoalUrl}. Reply STOP to opt out.`;
+  const signupSample = buildSignupCampaignSample(
+    input.businessName,
+    normalizedGoalUrl
+  );
   if (signupSample.length > TELNYX_CAMPAIGN_SAMPLE_MAX_CHARACTERS) {
     throw campaignRecoveryError(
       "campaign_signup_sample_too_long",
       "permanent",
-      "The website link is too long for a carrier campaign sample. Add a shorter direct HTTPS website link before retrying SMS registration."
+      signupLinkTooLongMessage(input.businessName)
     );
   }
 
@@ -213,6 +216,45 @@ function buildGoalAwareCampaignFiling(input: {
     embeddedLink: true,
     persistSamples: true,
   };
+}
+
+/**
+ * Checks the website-goal link before any carrier work, using the same rule
+ * the campaign filing applies later. Call it ahead of a brand submission so a
+ * link that could never be filed stops the launch at once, with an error the
+ * owner can fix, instead of after the brand is created and verified.
+ *
+ * A business that already has a campaign is left alone: its samples were
+ * accepted when that campaign was filed, and nothing new will be filed.
+ */
+export async function assertSignupLinkReadyForFiling(
+  businessId: string
+): Promise<void> {
+  const { data: business, error } = await supabaseAdmin
+    .from("businesses")
+    .select("name, primary_goal, goal_url, sample_messages, telnyx_campaign_id")
+    .eq("id", businessId)
+    .single<{
+      name: string;
+      primary_goal: PrimaryGoal | null;
+      goal_url: string | null;
+      sample_messages: string[] | null;
+      telnyx_campaign_id: string | null;
+    }>();
+
+  if (error || !business) {
+    throw new Error(
+      `[registration:campaign] Business ${businessId} not found: ${error?.message}`
+    );
+  }
+  if (business.telnyx_campaign_id) return;
+
+  buildGoalAwareCampaignFiling({
+    businessName: business.name,
+    primaryGoal: business.primary_goal,
+    goalUrl: business.goal_url,
+    samples: business.sample_messages ?? [],
+  });
 }
 
 function isValidCampaignId(value: unknown): value is string {

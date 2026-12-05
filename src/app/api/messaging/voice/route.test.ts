@@ -14,8 +14,9 @@ const mocks = vi.hoisted(() => ({
   startRecording: vi.fn(),
   dial: vi.fn(),
   bridge: vi.fn(),
-  markProcessedOnce: vi.fn(),
-  releaseProcessedEvent: vi.fn(),
+  claimEvent: vi.fn(),
+  completeEvent: vi.fn(),
+  releaseClaim: vi.fn(),
   sendMissedCallSMS: vi.fn(),
   sendVoicemailLeftEmail: vi.fn(),
   saveVoicemailRecording: vi.fn(),
@@ -66,8 +67,9 @@ vi.mock("@/lib/messaging/idempotency", async (importOriginal) => {
     await importOriginal<typeof import("@/lib/messaging/idempotency")>();
   return {
     ...actual,
-    markProcessedOnce: mocks.markProcessedOnce,
-    releaseProcessedEvent: mocks.releaseProcessedEvent,
+    claimTelnyxWebhookEvent: mocks.claimEvent,
+    completeMessagingWebhookEvent: mocks.completeEvent,
+    releaseMessagingWebhookClaim: mocks.releaseClaim,
   };
 });
 vi.mock("@/lib/messaging/missed-call", () => ({
@@ -98,6 +100,10 @@ import {
   resolveComplianceCopyLocale,
 } from "@/lib/messaging/complianceCopy";
 import type { Language } from "@/types/database";
+
+const CLAIM_TOKEN = "11111111-1111-4111-8111-111111111111";
+const FRESH_CLAIM = { outcome: "claimed", claimToken: CLAIM_TOKEN, reclaimed: false } as const;
+const TAKEN_OVER_CLAIM = { outcome: "claimed", claimToken: CLAIM_TOKEN, reclaimed: true } as const;
 
 const ATTEMPT = {
   id: "att_1",
@@ -156,6 +162,7 @@ function queueResults(...results: unknown[]) {
       "in",
       "is",
       "neq",
+      "limit",
       "maybeSingle",
       "single",
     ]) {
@@ -339,7 +346,7 @@ describe("commercial unanswered-call integration", () => {
       client_state: voicemailState({ callSessionId: "retry-call" }),
     }, "evt_ai_start_retry"));
     expect((await voiceWebhook(request())).status).toBe(500);
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledExactlyOnceWith("evt_ai_start_retry");
+    expect(mocks.releaseClaim).toHaveBeenCalledExactlyOnceWith("evt_ai_start_retry", CLAIM_TOKEN);
     expect(mocks.startPlayback).not.toHaveBeenCalled();
     expect(mocks.speak).not.toHaveBeenCalled();
     expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
@@ -416,8 +423,9 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   vi.spyOn(console, "log").mockImplementation(() => undefined);
-  mocks.markProcessedOnce.mockResolvedValue(true);
-  mocks.releaseProcessedEvent.mockResolvedValue(undefined);
+  mocks.claimEvent.mockResolvedValue(FRESH_CLAIM);
+  mocks.completeEvent.mockResolvedValue(undefined);
+  mocks.releaseClaim.mockResolvedValue(undefined);
   mocks.sendMissedCallSMS.mockResolvedValue(undefined);
   mocks.sendVoicemailLeftEmail.mockResolvedValue(true);
   mocks.saveVoicemailRecording.mockResolvedValue(false);
@@ -468,7 +476,7 @@ describe("POST /api/messaging/voice", () => {
     mocks.captureScreening.mockRejectedValue(new Error("DB unavailable"));
     expect((await voiceWebhook(request())).status).toBe(500);
     expect(mocks.answer).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith("evt-screen-failure");
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt-screen-failure", CLAIM_TOKEN);
   });
   it("records termination before an AI callback handles the event and returns early", async () => {
     mocks.unwrap.mockResolvedValue({ data: { id: "evt-screen-end", event_type: "call.hangup", payload: { call_control_id: "screened" } } });
@@ -625,6 +633,7 @@ describe("POST /api/messaging/voice", () => {
     expect(mocks.from.mock.calls.map(([table]) => table)).toEqual([
       "phone_numbers",
       "businesses",
+      "phone_numbers", // caller-number loop guard
     ]);
   });
 
@@ -808,7 +817,7 @@ describe("POST /api/messaging/voice", () => {
     expect(response.status).toBe(200);
     expect(mocks.startPlayback).toHaveBeenCalledOnce();
     expect(mocks.speak).toHaveBeenCalledOnce();
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("fails open to the disclosure when the public asset origin is unavailable", async () => {
@@ -861,7 +870,7 @@ describe("POST /api/messaging/voice", () => {
       const response = await voiceWebhook(request());
 
       expect(response.status).toBe(500);
-      expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith(eventId);
+      expect(mocks.releaseClaim).toHaveBeenCalledWith(eventId, CLAIM_TOKEN);
       expect(mocks.startRecording).not.toHaveBeenCalled();
       expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
     }
@@ -893,7 +902,7 @@ describe("POST /api/messaging/voice", () => {
       const response = await voiceWebhook(request());
 
       expect(response.status).toBe(200);
-      expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+      expect(mocks.releaseClaim).not.toHaveBeenCalled();
       expect(mocks.startRecording).not.toHaveBeenCalled();
       expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
     }
@@ -1205,7 +1214,7 @@ describe("POST /api/messaging/voice", () => {
     expect(mocks.dial).not.toHaveBeenCalled();
     expect(mocks.bridge).not.toHaveBeenCalled();
     expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
 
     const ringbackState = mocks.startPlayback.mock.calls[0][1]
       .client_state as string;
@@ -1344,7 +1353,7 @@ describe("POST /api/messaging/voice", () => {
     expect(mocks.bridge).not.toHaveBeenCalled();
     expect(mocks.startPlayback).toHaveBeenCalledOnce();
     expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("cancels the owner leg and continues voicemail when suspension lands while dial is pending", async () => {
@@ -1421,7 +1430,7 @@ describe("POST /api/messaging/voice", () => {
     );
     expect(mocks.bridge).not.toHaveBeenCalled();
     expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("ignores the owner hangup emitted by suspended-forwarding cleanup", async () => {
@@ -1451,7 +1460,7 @@ describe("POST /api/messaging/voice", () => {
     expect(response.status).toBe(200);
     expect(mocks.hangup).not.toHaveBeenCalled();
     expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("releases and retries when operational state is unavailable before owner dial", async () => {
@@ -1492,9 +1501,7 @@ describe("POST /api/messaging/voice", () => {
     const response = await voiceWebhook(request());
 
     expect(response.status).toBe(500);
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith(
-      "evt_voice_operational_state_unavailable_before_dial"
-    );
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_voice_operational_state_unavailable_before_dial", CLAIM_TOKEN);
     expect(chains).toHaveLength(2);
     expect(mocks.dial).not.toHaveBeenCalled();
     expect(mocks.bridge).not.toHaveBeenCalled();
@@ -1564,9 +1571,7 @@ describe("POST /api/messaging/voice", () => {
       mocks.hangup.mock.invocationCallOrder[0]
     );
     expect(mocks.hangup).toHaveBeenCalledTimes(1);
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith(
-      "evt_voice_operational_state_unavailable_after_dial"
-    );
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_voice_operational_state_unavailable_after_dial", CLAIM_TOKEN);
     expect(mocks.bridge).not.toHaveBeenCalled();
     expect(mocks.startPlayback).not.toHaveBeenCalled();
     expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
@@ -1617,7 +1622,7 @@ describe("POST /api/messaging/voice", () => {
     expect(mocks.dial).not.toHaveBeenCalled();
     expect(mocks.bridge).not.toHaveBeenCalled();
     expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
     expect(chains).toHaveLength(2);
     expect(chains.every((chain) => chain.update.mock.calls.length === 0)).toBe(
       true
@@ -1716,12 +1721,8 @@ describe("POST /api/messaging/voice", () => {
     expect(mocks.startPlayback).toHaveBeenCalledTimes(1);
     expect(mocks.bridge).not.toHaveBeenCalled();
     expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith(
-      "evt_voice_duplicate_terminalizes_attempt"
-    );
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalledWith(
-      "evt_voice_original_before_final_fence"
-    );
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_voice_duplicate_terminalizes_attempt", CLAIM_TOKEN);
+    expect(mocks.releaseClaim).not.toHaveBeenCalledWith("evt_voice_original_before_final_fence", CLAIM_TOKEN);
   });
 
   it("cleans the owner leg without bridging when fallback wins at the final attempt fence", async () => {
@@ -1776,7 +1777,7 @@ describe("POST /api/messaging/voice", () => {
     expect(mocks.bridge).not.toHaveBeenCalled();
     expect(mocks.startPlayback).not.toHaveBeenCalled();
     expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("releases a suspended post-dial event when owner cleanup fails retryably", async () => {
@@ -1834,9 +1835,7 @@ describe("POST /api/messaging/voice", () => {
     expect(chains[3].update.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.hangup.mock.invocationCallOrder[0]
     );
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith(
-      "evt_voice_suspended_cleanup_retry"
-    );
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_voice_suspended_cleanup_retry", CLAIM_TOKEN);
     expect(mocks.startPlayback).not.toHaveBeenCalled();
     expect(mocks.bridge).not.toHaveBeenCalled();
     expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
@@ -1952,7 +1951,7 @@ describe("POST /api/messaging/voice", () => {
     );
     expect(mocks.bridge).not.toHaveBeenCalled();
     expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("retries an owner hangup without claiming fallback when operational state is unavailable", async () => {
@@ -1983,9 +1982,7 @@ describe("POST /api/messaging/voice", () => {
     const response = await voiceWebhook(request());
 
     expect(response.status).toBe(500);
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith(
-      "evt_voice_owner_hangup_state_unavailable"
-    );
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_voice_owner_hangup_state_unavailable", CLAIM_TOKEN);
     expect(chains).toHaveLength(1);
     expect(mocks.hangup).not.toHaveBeenCalled();
     expect(mocks.startPlayback).not.toHaveBeenCalled();
@@ -2039,7 +2036,7 @@ describe("POST /api/messaging/voice", () => {
     expect(mocks.hangup).not.toHaveBeenCalled();
     expect(mocks.bridge).not.toHaveBeenCalled();
     expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("fails retryably when a zero-row operational CAS still reads connected", async () => {
@@ -2083,9 +2080,7 @@ describe("POST /api/messaging/voice", () => {
     const response = await voiceWebhook(request());
 
     expect(response.status).toBe(500);
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith(
-      "evt_voice_suspension_connected_cas_race"
-    );
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_voice_suspension_connected_cas_race", CLAIM_TOKEN);
     expect(mocks.hangup).not.toHaveBeenCalled();
     expect(mocks.startPlayback).not.toHaveBeenCalled();
     expect(mocks.bridge).not.toHaveBeenCalled();
@@ -2115,7 +2110,7 @@ describe("POST /api/messaging/voice", () => {
     expect(chains[1].in).toHaveBeenCalledWith("status", ["dialing", "error"]);
     expect(mocks.hangup).not.toHaveBeenCalled();
     expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("retries instead of acknowledging a forwarding-attempt creation failure", async () => {
@@ -2144,9 +2139,7 @@ describe("POST /api/messaging/voice", () => {
     const response = await voiceWebhook(request());
 
     expect(response.status).toBe(500);
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith(
-      "evt_voice_attempt_create_failure"
-    );
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_voice_attempt_create_failure", CLAIM_TOKEN);
     expect(mocks.resolveBusinessOperationalControls).not.toHaveBeenCalled();
     expect(mocks.dial).not.toHaveBeenCalled();
     expect(mocks.bridge).not.toHaveBeenCalled();
@@ -2178,9 +2171,7 @@ describe("POST /api/messaging/voice", () => {
     const response = await voiceWebhook(request());
 
     expect(response.status).toBe(500);
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith(
-      "evt_voice_attempt_recovery_failure"
-    );
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_voice_attempt_recovery_failure", CLAIM_TOKEN);
     expect(mocks.resolveBusinessOperationalControls).not.toHaveBeenCalled();
     expect(mocks.dial).not.toHaveBeenCalled();
     expect(mocks.bridge).not.toHaveBeenCalled();
@@ -2322,6 +2313,7 @@ describe("POST /api/messaging/voice", () => {
     expect(mocks.from.mock.calls.map(([table]) => table)).toEqual([
       "phone_numbers",
       "businesses",
+      "phone_numbers", // caller-number loop guard
       "call_forwarding_attempts",
       "call_forwarding_attempts",
       "call_forwarding_attempts",
@@ -2409,7 +2401,7 @@ describe("POST /api/messaging/voice", () => {
         ATTEMPT.call_session_id,
       expect.objectContaining({ sourceCallControlId: expect.any(String) })
       );
-      expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+      expect(mocks.releaseClaim).not.toHaveBeenCalled();
     }
   );
 
@@ -2508,7 +2500,7 @@ describe("POST /api/messaging/voice", () => {
       ATTEMPT.call_session_id,
       expect.objectContaining({ sourceCallControlId: expect.any(String) })
     );
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -2622,7 +2614,7 @@ describe("POST /api/messaging/voice", () => {
       ATTEMPT.call_session_id,
       expect.objectContaining({ sourceCallControlId: expect.any(String) })
     );
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -2746,7 +2738,7 @@ describe("POST /api/messaging/voice", () => {
         ATTEMPT.call_session_id,
       expect.objectContaining({ sourceCallControlId: expect.any(String) })
       );
-      expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+      expect(mocks.releaseClaim).not.toHaveBeenCalled();
     }
   );
 
@@ -2805,7 +2797,7 @@ describe("POST /api/messaging/voice", () => {
       fallback_triggered_at: expect.any(String),
       error_message: "dial unavailable",
     });
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
     expect(mocks.hangup).not.toHaveBeenCalled();
     expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
 
@@ -2838,7 +2830,7 @@ describe("POST /api/messaging/voice", () => {
       ATTEMPT.call_session_id,
       expect.objectContaining({ sourceCallControlId: expect.any(String) })
     );
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("rescues a bridge-failure fallback-claim error from a later outbound hangup", async () => {
@@ -2891,7 +2883,7 @@ describe("POST /api/messaging/voice", () => {
       fallback_triggered_at: expect.any(String),
       error_message: "bridge rejected",
     });
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
     expect(mocks.hangup).not.toHaveBeenCalled();
     expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
 
@@ -2939,7 +2931,7 @@ describe("POST /api/messaging/voice", () => {
       ATTEMPT.call_session_id,
       expect.objectContaining({ sourceCallControlId: expect.any(String) })
     );
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("preserves a claimed fallback across late owner-answer and call.bridged events", async () => {
@@ -3021,7 +3013,7 @@ describe("POST /api/messaging/voice", () => {
       ATTEMPT.call_session_id,
       expect.objectContaining({ sourceCallControlId: expect.any(String) })
     );
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("re-opens the fallback claim, releases the event, and 500s when the SMS send fails", async () => {
@@ -3048,9 +3040,7 @@ describe("POST /api/messaging/voice", () => {
     expect(reopenChain.update).toHaveBeenCalledWith(
       expect.objectContaining({ status: "error", fallback_triggered_at: null })
     );
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith(
-      "evt_voice_call_hangup"
-    );
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_voice_call_hangup", CLAIM_TOKEN);
   });
 
   it("releases and 500s when the fallback claim query errors", async () => {
@@ -3070,7 +3060,7 @@ describe("POST /api/messaging/voice", () => {
 
     expect(response.status).toBe(500);
     expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalled();
+    expect(mocks.releaseClaim).toHaveBeenCalled();
   });
 
   it("releases and 500s when the voicemail-path SMS fails on recording.saved", async () => {
@@ -3091,9 +3081,7 @@ describe("POST /api/messaging/voice", () => {
       "cc_inbound",
       expect.objectContaining({ sourceCallControlId: expect.any(String) })
     );
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith(
-      "evt_voice_call_recording_saved"
-    );
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_voice_call_recording_saved", CLAIM_TOKEN);
   });
 
   it("emails the owner after a voicemail is recorded and its follow-up succeeds", async () => {
@@ -3194,7 +3182,7 @@ describe("POST /api/messaging/voice", () => {
     const response = await voiceWebhook(request());
 
     expect(response.status).toBe(200);
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
     expect(mocks.sendVoicemailLeftEmail).toHaveBeenCalledWith({
       businessId: ATTEMPT.business_id,
       callerPhone: ATTEMPT.caller_phone,
@@ -3298,7 +3286,7 @@ describe("POST /api/messaging/voice", () => {
       "sess_recording_error",
       expect.objectContaining({ sourceCallControlId: expect.any(String), inboxOrigin: "unknown" })
     );
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("keeps the log-and-ack swallow for real-time call-control failures", async () => {
@@ -3318,7 +3306,7 @@ describe("POST /api/messaging/voice", () => {
     // Retrying answer()/reject() seconds later on a dead call cannot help:
     // real-time verbs ack 200 and keep the claim.
     expect(response.status).toBe(200);
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("acknowledges and rejects a genuinely unknown destination number", async () => {
@@ -3339,7 +3327,7 @@ describe("POST /api/messaging/voice", () => {
       cause: "USER_BUSY",
     });
     expect(mocks.answer).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("releases the claim and returns 500 when destination lookup errors", async () => {
@@ -3358,9 +3346,7 @@ describe("POST /api/messaging/voice", () => {
     expect(response.status).toBe(500);
     expect(mocks.reject).not.toHaveBeenCalled();
     expect(mocks.answer).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith(
-      "evt_voice_call_initiated"
-    );
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_voice_call_initiated", CLAIM_TOKEN);
   });
 
   it("rejects a call without paid execution when the subscription is canceled", async () => {
@@ -3390,7 +3376,7 @@ describe("POST /api/messaging/voice", () => {
       cause: "USER_BUSY",
     });
     expect(mocks.answer).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
   });
 
   it("releases the claim and returns 500 when paid access cannot be resolved", async () => {
@@ -3412,9 +3398,7 @@ describe("POST /api/messaging/voice", () => {
     expect(response.status).toBe(500);
     expect(mocks.reject).not.toHaveBeenCalled();
     expect(mocks.answer).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith(
-      "evt_voice_call_initiated"
-    );
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_voice_call_initiated", CLAIM_TOKEN);
   });
 
   it("releases the claim and returns 500 when business lookup errors", async () => {
@@ -3436,9 +3420,7 @@ describe("POST /api/messaging/voice", () => {
     expect(response.status).toBe(500);
     expect(mocks.reject).not.toHaveBeenCalled();
     expect(mocks.answer).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith(
-      "evt_voice_call_initiated"
-    );
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_voice_call_initiated", CLAIM_TOKEN);
   });
 
   it("treats a provisioned number pointing to a missing business as retryable", async () => {
@@ -3459,9 +3441,7 @@ describe("POST /api/messaging/voice", () => {
 
     expect(response.status).toBe(500);
     expect(mocks.answer).not.toHaveBeenCalled();
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith(
-      "evt_voice_call_initiated"
-    );
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_voice_call_initiated", CLAIM_TOKEN);
   });
 
   it.each([
@@ -3534,7 +3514,7 @@ describe("POST /api/messaging/voice", () => {
       expect(chains[3].eq).toHaveBeenCalledWith("status", "connected");
       expect(mocks.hangup).not.toHaveBeenCalled();
       expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
-      expect(mocks.releaseProcessedEvent).not.toHaveBeenCalled();
+      expect(mocks.releaseClaim).not.toHaveBeenCalled();
     }
   );
 
@@ -3556,16 +3536,14 @@ describe("POST /api/messaging/voice", () => {
     const response = await voiceWebhook(request());
 
     expect(response.status).toBe(500);
-    expect(mocks.releaseProcessedEvent).toHaveBeenCalledWith(
-      "evt_voice_call_bridged"
-    );
+    expect(mocks.releaseClaim).toHaveBeenCalledWith("evt_voice_call_bridged", CLAIM_TOKEN);
   });
 
   it("dedups duplicate voice events without running handlers", async () => {
     mocks.unwrap.mockResolvedValue(
       voiceEvent("call.hangup", { call_control_id: "cc_inbound" })
     );
-    mocks.markProcessedOnce.mockResolvedValue(false);
+    mocks.claimEvent.mockResolvedValue({ outcome: "completed", claimToken: null });
 
     const response = await voiceWebhook(request());
 
@@ -3578,5 +3556,883 @@ describe("POST /api/messaging/voice", () => {
     expect(mocks.speak).not.toHaveBeenCalled();
     expect(mocks.startRecording).not.toHaveBeenCalled();
     expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+  });
+});
+
+describe("forwarding loop guard on call.initiated", () => {
+  const SIMPLASSIST_CALLER = "+15745550777";
+  const initiated = (from: unknown) =>
+    voiceEvent("call.initiated", {
+      direction: "incoming",
+      from,
+      to: "+15745550300",
+      call_control_id: "cc_loop",
+      call_session_id: "sess_loop",
+    });
+  const destination = { data: { business_id: ATTEMPT.business_id }, error: null };
+  const business = { data: { name: "Test Biz", ai_settings: { language: "en" } }, error: null };
+
+  it("refuses a call whose caller is another account's SimplAssist number", async () => {
+    mocks.unwrap.mockResolvedValue(initiated(SIMPLASSIST_CALLER));
+    queueResults(destination, business, { data: { business_id: "another-business" }, error: null });
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.reject).toHaveBeenCalledExactlyOnceWith("cc_loop", { cause: "USER_BUSY" });
+    expect(mocks.answer).not.toHaveBeenCalled();
+    expect(mocks.captureScreening).not.toHaveBeenCalled();
+    // The guard looks the CALLER up among active SimplAssist numbers.
+    expect(mocks.from.mock.calls.map(([table]) => table)).toEqual(["phone_numbers", "businesses", "phone_numbers"]);
+    expect(chains[2].eq).toHaveBeenCalledWith("phone_number", SIMPLASSIST_CALLER);
+    expect(chains[2].eq).toHaveBeenCalledWith("is_active", true);
+    expect(chains[2].limit).toHaveBeenCalledWith(1);
+    // Handled on purpose: the claim is finished, not handed back for a retry.
+    expect(mocks.completeEvent).toHaveBeenCalledOnce();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
+  });
+
+  it("refuses a call that claims to come from the very number it is calling", async () => {
+    mocks.unwrap.mockResolvedValue(initiated("+15745550300"));
+    queueResults(destination, business, { data: { business_id: ATTEMPT.business_id }, error: null });
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.reject).toHaveBeenCalledExactlyOnceWith("cc_loop", { cause: "USER_BUSY" });
+    expect(mocks.answer).not.toHaveBeenCalled();
+  });
+
+  it("answers an ordinary caller", async () => {
+    mocks.unwrap.mockResolvedValue(initiated(ATTEMPT.caller_phone));
+    queueResults(destination, business, { data: null, error: null });
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.answer).toHaveBeenCalledOnce();
+    expect(mocks.reject).not.toHaveBeenCalled();
+  });
+
+  it("answers the call when the caller check returns a database error", async () => {
+    mocks.unwrap.mockResolvedValue(initiated(SIMPLASSIST_CALLER));
+    queueResults(destination, business, { data: null, error: { message: "connection reset" } });
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.answer).toHaveBeenCalledOnce();
+    expect(mocks.reject).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
+  });
+
+  it("answers the call when the caller check throws", async () => {
+    mocks.unwrap.mockResolvedValue(initiated(SIMPLASSIST_CALLER));
+    const queued = [destination, business];
+    mocks.from.mockImplementation(() => {
+      const result = queued.shift();
+      if (!result) throw new Error("socket hang up");
+      const chain: Record<string, unknown> = {};
+      for (const m of ["select", "eq", "limit", "maybeSingle"]) chain[m] = vi.fn(() => chain);
+      const promise = Promise.resolve(result);
+      chain.then = promise.then.bind(promise);
+      return chain;
+    });
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.answer).toHaveBeenCalledOnce();
+    expect(mocks.reject).not.toHaveBeenCalled();
+  });
+
+  it.each(["anonymous", "", undefined, "5745550100"])("skips the caller check for an unusable caller id (%s)", async (from) => {
+    mocks.unwrap.mockResolvedValue(initiated(from));
+    queueResults(destination, business);
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.from.mock.calls.map(([table]) => table)).toEqual(["phone_numbers", "businesses"]);
+    expect(mocks.answer).toHaveBeenCalledOnce();
+  });
+});
+
+describe("crash-safe event claim", () => {
+  it("claims before handling and marks the event complete only after the work is done", async () => {
+    mocks.unwrap.mockResolvedValue(voiceEvent("call.recording.saved", { call_session_id: "sess_1", client_state: RECORDING_STATE }));
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.claimEvent).toHaveBeenCalledExactlyOnceWith("evt_voice_call_recording_saved", { takeoverSeconds: 20 });
+    expect(mocks.completeEvent).toHaveBeenCalledExactlyOnceWith("evt_voice_call_recording_saved", CLAIM_TOKEN);
+    expect(mocks.claimEvent.mock.invocationCallOrder[0]).toBeLessThan(mocks.sendMissedCallSMS.mock.invocationCallOrder[0]);
+    expect(mocks.sendMissedCallSMS.mock.invocationCallOrder[0]).toBeLessThan(mocks.completeEvent.mock.invocationCallOrder[0]);
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
+  });
+
+  it("asks for a retry instead of acknowledging while another delivery still holds the event", async () => {
+    mocks.unwrap.mockResolvedValue(voiceEvent("call.recording.saved", { client_state: RECORDING_STATE }));
+    mocks.claimEvent.mockResolvedValue({ outcome: "in_progress", claimToken: null });
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(500);
+    expect(mocks.handleStoredVoiceEvent).not.toHaveBeenCalled();
+    expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+    expect(mocks.completeEvent).not.toHaveBeenCalled();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
+  });
+
+  it("asks for a retry when the claim itself cannot be made", async () => {
+    mocks.unwrap.mockResolvedValue(voiceEvent("call.hangup", { call_control_id: "cc_inbound" }));
+    mocks.claimEvent.mockRejectedValue(new Error("connection reset"));
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(500);
+    expect(mocks.finishScreening).not.toHaveBeenCalled();
+    expect(mocks.from).not.toHaveBeenCalled();
+    expect(mocks.completeEvent).not.toHaveBeenCalled();
+  });
+
+  it("does not finish the claim of an already-completed duplicate", async () => {
+    mocks.unwrap.mockResolvedValue(voiceEvent("call.hangup", { call_control_id: "cc_inbound" }));
+    mocks.claimEvent.mockResolvedValue({ outcome: "completed", claimToken: null });
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.finishScreening).not.toHaveBeenCalled();
+    expect(mocks.completeEvent).not.toHaveBeenCalled();
+  });
+
+  it("releases with its owner token and never completes a retryable failure", async () => {
+    mocks.unwrap.mockResolvedValue(voiceEvent("call.recording.saved", { client_state: RECORDING_STATE }));
+    mocks.sendMissedCallSMS.mockRejectedValue(new Error("provider unavailable"));
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(500);
+    expect(mocks.releaseClaim).toHaveBeenCalledExactlyOnceWith("evt_voice_call_recording_saved", CLAIM_TOKEN);
+    expect(mocks.completeEvent).not.toHaveBeenCalled();
+  });
+
+  it("still answers 500 when the release fails, leaving the claim for a later takeover", async () => {
+    mocks.unwrap.mockResolvedValue(voiceEvent("call.recording.saved", { client_state: RECORDING_STATE }));
+    mocks.sendMissedCallSMS.mockRejectedValue(new Error("provider unavailable"));
+    mocks.releaseClaim.mockRejectedValue(new Error("Lost release claim"));
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(500);
+    expect(mocks.completeEvent).not.toHaveBeenCalled();
+  });
+
+  it("finishes the claim when a live call command fails and is deliberately not retried", async () => {
+    mocks.unwrap.mockResolvedValue(voiceEvent("call.speak.ended", { status: "completed", client_state: voicemailState({ voicePhase: "voicemail_greeting" }) }));
+    mocks.startRecording.mockRejectedValue(Object.assign(new Error("Call has already ended"), { status: 422 }));
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.completeEvent).toHaveBeenCalledExactlyOnceWith("evt_voice_call_speak_ended", CLAIM_TOKEN);
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
+  });
+
+  it("acknowledges finished work even when recording completion fails", async () => {
+    mocks.unwrap.mockResolvedValue(voiceEvent("call.recording.saved", { client_state: RECORDING_STATE }));
+    mocks.completeEvent.mockRejectedValue(new Error("connection reset"));
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.sendMissedCallSMS).toHaveBeenCalledOnce();
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
+  });
+
+  it("finishes the claim of an event that carries no payload", async () => {
+    mocks.unwrap.mockResolvedValue({ data: { id: "evt_no_payload", event_type: "call.hangup" } });
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.completeEvent).toHaveBeenCalledExactlyOnceWith("evt_no_payload", CLAIM_TOKEN);
+  });
+
+  it("finishes the claim when the AI call handler owns the event", async () => {
+    mocks.unwrap.mockResolvedValue(voiceEvent("call.answered", { call_control_id: "cc_ai", client_state: voicemailState() }));
+    mocks.handleStoredVoiceEvent.mockResolvedValue(true);
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.startPlayback).not.toHaveBeenCalled();
+    expect(mocks.completeEvent).toHaveBeenCalledExactlyOnceWith("evt_voice_call_answered", CLAIM_TOKEN);
+  });
+
+  it("handles an event without an id exactly as before, with no claim to finish", async () => {
+    mocks.unwrap.mockResolvedValue({ data: { event_type: "call.recording.saved", payload: { client_state: RECORDING_STATE } } });
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.claimEvent).not.toHaveBeenCalled();
+    expect(mocks.sendMissedCallSMS).toHaveBeenCalledOnce();
+    expect(mocks.completeEvent).not.toHaveBeenCalled();
+  });
+});
+
+describe("how long an unfinished claim is protected", () => {
+  it.each([
+    ["call.hangup", { call_control_id: "cc_x" }],
+    ["call.recording.saved", { client_state: RECORDING_STATE }],
+    ["call.recording.error", { client_state: RECORDING_STATE }],
+    ["call.bridged", { call_control_id: "cc_x" }],
+  ])("%s, which only records an outcome, is taken over after 20 seconds", async (eventType, payload) => {
+    mocks.unwrap.mockResolvedValue(voiceEvent(eventType, payload));
+
+    await voiceWebhook(request());
+
+    expect(mocks.claimEvent).toHaveBeenCalledExactlyOnceWith(`evt_voice_${eventType.replaceAll(".", "_")}`, { takeoverSeconds: 20 });
+  });
+
+  it.each([
+    ["call.initiated", { direction: "outgoing" }],
+    ["call.answered", { client_state: forwardTargetState() }],
+    ["call.playback.ended", { status: "call_hangup", client_state: voicemailState() }],
+    ["call.speak.ended", { status: "call_hangup", client_state: voicemailState() }],
+    ["call.streaming.failed", { call_control_id: "cc_x" }],
+  ])("%s, a live call command, keeps the full two minutes", async (eventType, payload) => {
+    mocks.unwrap.mockResolvedValue(voiceEvent(eventType, payload));
+
+    await voiceWebhook(request());
+
+    expect(mocks.claimEvent).toHaveBeenCalledExactlyOnceWith(`evt_voice_${eventType.replaceAll(".", "_")}`, { takeoverSeconds: 120 });
+  });
+});
+
+const LIVE_COMMANDS = () => [mocks.answer, mocks.reject, mocks.dial, mocks.bridge, mocks.startPlayback, mocks.speak, mocks.startRecording];
+const tablesRead = () => mocks.from.mock.calls.map((call) => call[0]);
+const secondsAgo = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+
+describe("taking over an event whose first delivery died", () => {
+  beforeEach(() => {
+    mocks.claimEvent.mockResolvedValue(TAKEN_OVER_CLAIM);
+  });
+
+  it.each([
+    { eventType: "call.initiated", payload: { direction: "incoming", from: ATTEMPT.caller_phone, to: "+15745550300", call_control_id: "cc_late" } },
+    { eventType: "call.streaming.failed", payload: { call_control_id: "cc_late" } },
+  ])("acknowledges $eventType without replaying it or looking anything up", async ({ eventType, payload }) => {
+    mocks.unwrap.mockResolvedValue(voiceEvent(eventType, payload));
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.from).not.toHaveBeenCalled();
+    expect(mocks.handleStoredVoiceEvent).not.toHaveBeenCalled();
+    for (const command of [...LIVE_COMMANDS(), mocks.hangup]) expect(command).not.toHaveBeenCalled();
+    expect(mocks.captureScreening).not.toHaveBeenCalled();
+    expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+    // Closed out so the redelivery loop ends.
+    expect(mocks.completeEvent).toHaveBeenCalledExactlyOnceWith(`evt_voice_${eventType.replaceAll(".", "_")}`, CLAIM_TOKEN);
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
+  });
+
+  describe("a live call command that died before it could move the caller on", () => {
+    const INTERRUPTED = [
+      { eventType: "call.answered", payload: { call_control_id: "cc_voicemail", call_session_id: "sess_live", client_state: voicemailState({ screeningTracked: true }) } },
+      { eventType: "call.answered", payload: { call_control_id: "cc_inbound", call_session_id: "sess_live", client_state: forwardingInboundState({ callControlId: "cc_voicemail", screeningTracked: true }) } },
+      { eventType: "call.playback.ended", payload: { call_control_id: "cc_voicemail", call_session_id: "sess_live", status: "completed", client_state: voicemailState({ screeningTracked: true, voicePhase: "pre_voicemail_ringback" }) } },
+      { eventType: "call.playback.ended", payload: { call_control_id: "cc_voicemail", call_session_id: "sess_live", status: "failed", client_state: voicemailState({ screeningTracked: true, voicePhase: "pre_voicemail_ringback" }) } },
+      { eventType: "call.speak.ended", payload: { call_control_id: "cc_voicemail", call_session_id: "sess_live", status: "completed", client_state: voicemailState({ screeningTracked: true, voicePhase: "voicemail_greeting" }) } },
+      { eventType: "call.speak.ended", payload: { call_control_id: "cc_voicemail", call_session_id: "sess_live", status: "completed", client_state: voicemailState({ screeningTracked: true }) } },
+    ];
+
+    it.each(INTERRUPTED)("$eventType ($payload.status): never replays the command, but makes sure the caller gets the missed-call text", async ({ eventType, payload }) => {
+      mocks.unwrap.mockResolvedValue(voiceEvent(eventType, payload));
+
+      const response = await voiceWebhook(request());
+
+      expect(response.status).toBe(200);
+      for (const command of [...LIVE_COMMANDS(), mocks.hangup]) expect(command).not.toHaveBeenCalled();
+      expect(mocks.handleStoredVoiceEvent).not.toHaveBeenCalled();
+      expect(mocks.captureScreening).not.toHaveBeenCalled();
+      // Keyed to the call exactly as the voicemail step keys it, so this can
+      // only fill a gap.
+      expect(mocks.sendMissedCallSMS).toHaveBeenCalledExactlyOnceWith(
+        ATTEMPT.caller_phone, ATTEMPT.business_id, "sess_live",
+        { sourceCallControlId: "cc_voicemail", screeningExpected: true, inboxOrigin: "missed" }
+      );
+      // Checked first: the forwarding flow (by call leg, then by call), then AI answering.
+      expect(tablesRead()).toEqual(["call_forwarding_attempts", "call_forwarding_attempts", "voice_sessions"]);
+      expect(chains[0].eq).toHaveBeenCalledWith("inbound_call_control_id", "cc_voicemail");
+      expect(chains[1].eq).toHaveBeenCalledWith("call_session_id", "sess_live");
+      expect(chains[2].eq).toHaveBeenCalledWith("call_control_id", "cc_voicemail");
+      expect(mocks.commercialConfiguration).toHaveBeenCalledExactlyOnceWith(ATTEMPT.business_id);
+      expect(mocks.completeEvent).toHaveBeenCalledExactlyOnceWith(`evt_voice_${eventType.replaceAll(".", "_")}`, CLAIM_TOKEN);
+      expect(mocks.releaseClaim).not.toHaveBeenCalled();
+    });
+
+    it("keys the text to the call leg when the event carries no call id", async () => {
+      mocks.unwrap.mockResolvedValue(voiceEvent("call.answered", { call_control_id: "cc_voicemail", client_state: voicemailState() }));
+
+      expect((await voiceWebhook(request())).status).toBe(200);
+      expect(mocks.sendMissedCallSMS).toHaveBeenCalledExactlyOnceWith(
+        ATTEMPT.caller_phone, ATTEMPT.business_id, "cc_voicemail",
+        { sourceCallControlId: "cc_voicemail", screeningExpected: undefined, inboxOrigin: "missed" }
+      );
+      expect(tablesRead()).toEqual(["call_forwarding_attempts", "voice_sessions"]);
+    });
+
+    it.each([
+      ["the owner's own leg answering", "call.answered", { client_state: forwardTargetState() }],
+      ["a ringback that was not the voicemail ringback", "call.playback.ended", { status: "completed", client_state: voicemailState() }],
+      ["a ringback cut short by the caller hanging up", "call.playback.ended", { status: "call_hangup", client_state: voicemailState({ voicePhase: "pre_voicemail_ringback" }) }],
+      ["a greeting cut short by the caller hanging up", "call.speak.ended", { status: "call_hangup", client_state: voicemailState({ voicePhase: "voicemail_greeting" }) }],
+      ["speech that was not the voicemail greeting", "call.speak.ended", { status: "completed", client_state: voicemailState({ voicePhase: "pre_voicemail_ringback" }) }],
+      ["an event with no call state", "call.answered", { call_control_id: "cc_voicemail" }],
+      ["a call AI answering was chosen for", "call.answered", { client_state: voicemailState({ voicePilotSessionId: "voice-session" }) }],
+    ])("sends nothing for %s, where the dead handler would not have moved the caller on", async (_label, eventType, payload) => {
+      mocks.unwrap.mockResolvedValue(voiceEvent(eventType, payload));
+
+      expect((await voiceWebhook(request())).status).toBe(200);
+      expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+      expect(mocks.from).not.toHaveBeenCalled();
+      expect(mocks.completeEvent).toHaveBeenCalledOnce();
+    });
+
+    it.each(["connected", "dialing", "ended"])("sends nothing when the forwarding flow has the call (attempt %s)", async (status) => {
+      mocks.unwrap.mockResolvedValue(voiceEvent("call.answered", { call_control_id: "cc_inbound", call_session_id: ATTEMPT.call_session_id, client_state: forwardingInboundState() }));
+      queueResults({ data: { ...ATTEMPT, status }, error: null });
+
+      expect((await voiceWebhook(request())).status).toBe(200);
+      expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+      expect(tablesRead()).toEqual(["call_forwarding_attempts"]);
+      expect(mocks.completeEvent).toHaveBeenCalledOnce();
+    });
+
+    it("sends nothing for an attempt recorded as ended, even one that carries a fallback time", async () => {
+      mocks.unwrap.mockResolvedValue(voiceEvent("call.answered", { call_control_id: "cc_inbound", call_session_id: ATTEMPT.call_session_id, client_state: forwardingInboundState() }));
+      queueResults({ data: { ...ATTEMPT, status: "ended", fallback_triggered_at: secondsAgo(130) }, error: null });
+
+      expect((await voiceWebhook(request())).status).toBe(200);
+      expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+      expect(mocks.hangup).not.toHaveBeenCalled();
+    });
+
+    it("finds the forwarding attempt by the call when the call leg does not match", async () => {
+      mocks.unwrap.mockResolvedValue(voiceEvent("call.answered", { call_control_id: "cc_inbound", call_session_id: ATTEMPT.call_session_id, client_state: forwardingInboundState() }));
+      queueResults({ data: null, error: null }, { data: { ...ATTEMPT, status: "connected" }, error: null });
+
+      expect((await voiceWebhook(request())).status).toBe(200);
+      expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+      expect(tablesRead()).toEqual(["call_forwarding_attempts", "call_forwarding_attempts"]);
+    });
+
+    it("finishes a forwarding fallback that was claimed when the dial failed and then never texted", async () => {
+      // The answer handler claimed the fallback after a dial error and died
+      // before the text. No hangup would ever pick that up.
+      mocks.unwrap.mockResolvedValue(voiceEvent("call.answered", { call_control_id: "cc_inbound", call_session_id: ATTEMPT.call_session_id, client_state: forwardingInboundState({ screeningTracked: true }) }));
+      queueResults({ data: { ...ATTEMPT, status: "error", fallback_triggered_at: secondsAgo(130) }, error: null });
+
+      expect((await voiceWebhook(request())).status).toBe(200);
+      expect(tablesRead()).toEqual(["call_forwarding_attempts", "voice_sessions"]);
+      expect(mocks.hangup).toHaveBeenCalledExactlyOnceWith(ATTEMPT.inbound_call_control_id, {});
+      expect(mocks.sendMissedCallSMS).toHaveBeenCalledExactlyOnceWith(
+        ATTEMPT.caller_phone, ATTEMPT.business_id, ATTEMPT.call_session_id,
+        { sourceCallControlId: ATTEMPT.inbound_call_control_id, screeningExpected: true, inboxOrigin: "missed" }
+      );
+      for (const command of LIVE_COMMANDS()) expect(command).not.toHaveBeenCalled();
+      expect(mocks.completeEvent).toHaveBeenCalledOnce();
+    });
+
+    it("does not re-open that fallback when the text fails: it keeps the claim so the next redelivery recovers again", async () => {
+      mocks.unwrap.mockResolvedValue(voiceEvent("call.answered", { call_control_id: "cc_inbound", call_session_id: ATTEMPT.call_session_id, client_state: forwardingInboundState() }));
+      mocks.sendMissedCallSMS.mockRejectedValue(new Error("provider unavailable"));
+      queueResults({ data: { ...ATTEMPT, status: "error", fallback_triggered_at: secondsAgo(130) }, error: null });
+
+      expect((await voiceWebhook(request())).status).toBe(500);
+      expect(tablesRead()).toEqual(["call_forwarding_attempts", "voice_sessions"]);
+      for (const chain of chains) expect(chain.update).not.toHaveBeenCalled();
+      expect(mocks.releaseClaim).not.toHaveBeenCalled();
+      expect(mocks.completeEvent).not.toHaveBeenCalled();
+    });
+
+    it("sends nothing for a call AI answering holds a session for", async () => {
+      mocks.unwrap.mockResolvedValue(voiceEvent("call.answered", { call_control_id: "cc_voicemail", client_state: voicemailState() }));
+      queueResults({ data: null, error: null }, { data: { id: "voice-session" }, error: null });
+
+      expect((await voiceWebhook(request())).status).toBe(200);
+      expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+      expect(mocks.commercialConfiguration).not.toHaveBeenCalled();
+      expect(mocks.completeEvent).toHaveBeenCalledOnce();
+    });
+
+    it("sends nothing for an account set up to answer by voice, whose text choice belongs to the voice system", async () => {
+      mocks.unwrap.mockResolvedValue(voiceEvent("call.answered", { call_control_id: "cc_voicemail", client_state: voicemailState() }));
+      mocks.commercialConfiguration.mockResolvedValue(true);
+
+      expect((await voiceWebhook(request())).status).toBe(200);
+      expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+      expect(mocks.completeEvent).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ["the forwarding lookup fails", () => queueResults({ data: null, error: { message: "connection reset" } })],
+      ["the AI answering lookup fails", () => queueResults({ data: null, error: null }, { data: null, error: { message: "connection reset" } })],
+      ["the voice setup lookup fails", () => mocks.commercialConfiguration.mockRejectedValue(new Error("unavailable"))],
+      ["the text fails", () => mocks.sendMissedCallSMS.mockRejectedValue(new Error("provider unavailable"))],
+    ])("never guesses when %s: answers 500 and keeps the claim, so no later delivery can replay the live command", async (_label, arrange) => {
+      mocks.unwrap.mockResolvedValue(voiceEvent("call.answered", { call_control_id: "cc_voicemail", client_state: voicemailState() }));
+      arrange();
+
+      const response = await voiceWebhook(request());
+
+      expect(response.status).toBe(500);
+      expect(mocks.releaseClaim).not.toHaveBeenCalled();
+      expect(mocks.completeEvent).not.toHaveBeenCalled();
+      for (const command of [...LIVE_COMMANDS(), mocks.hangup]) expect(command).not.toHaveBeenCalled();
+    });
+  });
+
+  it("still sends the missed-call text and keeps the voicemail for a recovered recording event", async () => {
+    mocks.unwrap.mockResolvedValue(voiceEvent("call.recording.saved", {
+      call_session_id: "sess_1", recording_id: "rec_1", client_state: encodeState({
+        callControlId: "cc_inbound", callSessionId: "sess_1", businessId: ATTEMPT.business_id, from: ATTEMPT.caller_phone, businessName: "Test Biz",
+      }),
+    }));
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.sendMissedCallSMS).toHaveBeenCalledExactlyOnceWith(
+      ATTEMPT.caller_phone, ATTEMPT.business_id, "sess_1", expect.objectContaining({ sourceCallControlId: "cc_inbound", inboxOrigin: "voicemail" })
+    );
+    expect(mocks.saveVoicemailRecording).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ recordingId: "rec_1" }));
+    expect(mocks.completeEvent).toHaveBeenCalledOnce();
+  });
+
+  it("still sends the missed-call text for a recovered recording-error event", async () => {
+    mocks.unwrap.mockResolvedValue(voiceEvent("call.recording.error", { call_session_id: "sess_1", client_state: RECORDING_STATE }));
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.sendMissedCallSMS).toHaveBeenCalledOnce();
+  });
+
+  it("still records a recovered bridge as connected", async () => {
+    mocks.unwrap.mockResolvedValue(voiceEvent("call.bridged", { call_control_id: "cc_outbound", client_state: HANGUP_STATE }));
+    queueResults({ data: ATTEMPT, error: null }, { data: { id: ATTEMPT.id }, error: null });
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(chains[1].update).toHaveBeenCalledWith(expect.objectContaining({ status: "connected" }));
+    expect(chains[1].eq).toHaveBeenCalledWith("status", "dialing");
+  });
+
+  it("still records call end and lets the AI call handler finish a recovered hangup", async () => {
+    mocks.unwrap.mockResolvedValue(voiceEvent("call.hangup", { call_control_id: "cc_ai" }));
+    mocks.handleStoredVoiceEvent.mockResolvedValue(true);
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.finishScreening).toHaveBeenCalledOnce();
+    expect(mocks.handleStoredVoiceEvent).toHaveBeenCalledOnce();
+    expect(mocks.completeEvent).toHaveBeenCalledOnce();
+  });
+
+  // Claimed only a moment ago: on a takeover the age of the claim does not matter.
+  const ABANDONED = { ...ATTEMPT, status: "abandoned", fallback_triggered_at: secondsAgo(1) };
+  const callerHangup = (state = HANGUP_STATE) => voiceEvent("call.hangup", { call_control_id: ATTEMPT.inbound_call_control_id, client_state: state });
+  const ownerLegHangup = (state = forwardTargetState()) => voiceEvent("call.hangup", { call_control_id: ATTEMPT.outbound_call_control_id, client_state: state });
+
+  it("makes sure the missed-call text went out when the caller's hangup is recovered after the attempt was already marked abandoned", async () => {
+    mocks.unwrap.mockResolvedValue(callerHangup());
+    queueResults({ data: ABANDONED, error: null });
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(200);
+    // Keyed to the call inside the send, so this can only fill a gap.
+    expect(mocks.sendMissedCallSMS).toHaveBeenCalledExactlyOnceWith(
+      ATTEMPT.caller_phone, ATTEMPT.business_id, ATTEMPT.call_session_id,
+      { sourceCallControlId: ATTEMPT.inbound_call_control_id, inboxOrigin: "missed" }
+    );
+    expect(mocks.from).toHaveBeenCalledTimes(1); // read only; the attempt is not rewritten
+    expect(mocks.hangup).not.toHaveBeenCalled();
+    // An abandoned attempt never goes to AI answering, so that is not looked up.
+    expect(mocks.commercialConfiguration).not.toHaveBeenCalled();
+    expect(mocks.completeEvent).toHaveBeenCalledOnce();
+  });
+
+  it("re-opens the fallback and asks for a retry when that recovery text fails", async () => {
+    mocks.unwrap.mockResolvedValue(callerHangup());
+    mocks.sendMissedCallSMS.mockRejectedValue(new Error("provider unavailable"));
+    queueResults({ data: ABANDONED, error: null }, { data: null, error: null });
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(500);
+    expect(chains[1].update).toHaveBeenCalledWith(expect.objectContaining({ status: "error", fallback_triggered_at: null }));
+    expect(mocks.releaseClaim).toHaveBeenCalledExactlyOnceWith("evt_voice_call_hangup", CLAIM_TOKEN);
+    expect(mocks.completeEvent).not.toHaveBeenCalled();
+  });
+
+  it("keeps the claim instead of releasing it when the text fails and the fallback could not be re-opened", async () => {
+    // Released, the next delivery would look brand-new, find the fallback
+    // still claimed, and walk away. Kept, the next one recovers again.
+    mocks.unwrap.mockResolvedValue(callerHangup());
+    mocks.sendMissedCallSMS.mockRejectedValue(new Error("provider unavailable"));
+    queueResults({ data: ABANDONED, error: null }, { data: null, error: { message: "connection reset" } });
+
+    const response = await voiceWebhook(request());
+
+    expect(response.status).toBe(500);
+    expect(mocks.releaseClaim).not.toHaveBeenCalled();
+    expect(mocks.completeEvent).not.toHaveBeenCalled();
+  });
+
+  it("asks for the text from a recovered owner-leg hangup of an abandoned attempt too (keyed, so it cannot double-send)", async () => {
+    mocks.unwrap.mockResolvedValue(ownerLegHangup());
+    queueResults({ data: ABANDONED, error: null });
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.sendMissedCallSMS).toHaveBeenCalledExactlyOnceWith(
+      ATTEMPT.caller_phone, ATTEMPT.business_id, ATTEMPT.call_session_id,
+      { sourceCallControlId: ATTEMPT.inbound_call_control_id, inboxOrigin: "missed" }
+    );
+    expect(mocks.hangup).not.toHaveBeenCalled();
+  });
+
+  describe("a fallback that was claimed after the owner did not answer, and then never texted", () => {
+    const CLAIMED = { ...ATTEMPT, status: "fallback_triggered", fallback_triggered_at: secondsAgo(1) };
+
+    it("ends the caller's leg and sends the missed-call text when the owner-leg hangup is recovered", async () => {
+      mocks.unwrap.mockResolvedValue(ownerLegHangup(forwardTargetState({ screeningTracked: true })));
+      queueResults({ data: CLAIMED, error: null });
+
+      const response = await voiceWebhook(request());
+
+      expect(response.status).toBe(200);
+      expect(tablesRead()).toEqual(["call_forwarding_attempts", "voice_sessions"]);
+      expect(chains[1].eq).toHaveBeenCalledWith("call_control_id", ATTEMPT.inbound_call_control_id);
+      expect(mocks.commercialConfiguration).toHaveBeenCalledExactlyOnceWith(ATTEMPT.business_id);
+      // Exactly what the dead delivery would have done next.
+      expect(mocks.hangup).toHaveBeenCalledExactlyOnceWith(ATTEMPT.inbound_call_control_id, {});
+      expect(mocks.sendMissedCallSMS).toHaveBeenCalledExactlyOnceWith(
+        ATTEMPT.caller_phone, ATTEMPT.business_id, ATTEMPT.call_session_id,
+        { sourceCallControlId: ATTEMPT.inbound_call_control_id, screeningExpected: true, inboxOrigin: "missed" }
+      );
+      expect(mocks.hangup.mock.invocationCallOrder[0]).toBeLessThan(mocks.sendMissedCallSMS.mock.invocationCallOrder[0]);
+      for (const command of LIVE_COMMANDS()) expect(command).not.toHaveBeenCalled();
+      expect(mocks.completeEvent).toHaveBeenCalledOnce();
+    });
+
+    it.each(["fallback_triggered", "error"])("sends the text without trying to end a leg that already ended when the caller's own hangup is recovered (%s)", async (status) => {
+      mocks.unwrap.mockResolvedValue(callerHangup());
+      queueResults({ data: { ...CLAIMED, status }, error: null });
+
+      expect((await voiceWebhook(request())).status).toBe(200);
+      expect(mocks.hangup).not.toHaveBeenCalled();
+      expect(mocks.sendMissedCallSMS).toHaveBeenCalledExactlyOnceWith(
+        ATTEMPT.caller_phone, ATTEMPT.business_id, ATTEMPT.call_session_id,
+        { sourceCallControlId: ATTEMPT.inbound_call_control_id, inboxOrigin: "missed" }
+      );
+    });
+
+    it("does not carry over screening from a call state that belongs to a different call", async () => {
+      mocks.unwrap.mockResolvedValue(ownerLegHangup(forwardTargetState({ callControlId: "cc_some_other_call", screeningTracked: true })));
+      queueResults({ data: CLAIMED, error: null });
+
+      expect((await voiceWebhook(request())).status).toBe(200);
+      expect(mocks.sendMissedCallSMS).toHaveBeenCalledExactlyOnceWith(
+        ATTEMPT.caller_phone, ATTEMPT.business_id, ATTEMPT.call_session_id,
+        { sourceCallControlId: ATTEMPT.inbound_call_control_id, inboxOrigin: "missed" }
+      );
+    });
+
+    it("sends nothing and ends nothing when AI answering holds a session for the call", async () => {
+      // The fallback handed the caller to AI answering; they may still be talking.
+      mocks.unwrap.mockResolvedValue(ownerLegHangup());
+      queueResults({ data: CLAIMED, error: null }, { data: { id: "voice-session" }, error: null });
+
+      expect((await voiceWebhook(request())).status).toBe(200);
+      expect(mocks.hangup).not.toHaveBeenCalled();
+      expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+      expect(mocks.commercialConfiguration).not.toHaveBeenCalled();
+      expect(mocks.completeEvent).toHaveBeenCalledOnce();
+    });
+
+    it("sends nothing and ends nothing for an account set up to answer by voice", async () => {
+      mocks.unwrap.mockResolvedValue(ownerLegHangup());
+      mocks.commercialConfiguration.mockResolvedValue(true);
+      queueResults({ data: CLAIMED, error: null });
+
+      expect((await voiceWebhook(request())).status).toBe(200);
+      expect(mocks.hangup).not.toHaveBeenCalled();
+      expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+      expect(mocks.completeEvent).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ["the AI answering lookup fails", () => queueResults({ data: CLAIMED, error: null }, { data: null, error: { message: "connection reset" } })],
+      ["the voice setup lookup fails", () => { queueResults({ data: CLAIMED, error: null }); mocks.commercialConfiguration.mockRejectedValue(new Error("unavailable")); }],
+    ])("does not guess when %s: answers 500, ends nothing, and keeps the claim for the next recovery", async (_label, arrange) => {
+      mocks.unwrap.mockResolvedValue(ownerLegHangup());
+      arrange();
+
+      expect((await voiceWebhook(request())).status).toBe(500);
+      expect(mocks.hangup).not.toHaveBeenCalled();
+      expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+      expect(mocks.releaseClaim).not.toHaveBeenCalled();
+      expect(mocks.completeEvent).not.toHaveBeenCalled();
+    });
+
+    it("re-opens the fallback and releases for a retry when the text fails", async () => {
+      mocks.unwrap.mockResolvedValue(ownerLegHangup());
+      mocks.sendMissedCallSMS.mockRejectedValue(new Error("provider unavailable"));
+      queueResults({ data: CLAIMED, error: null }, { data: null, error: null }, { data: null, error: null });
+
+      expect((await voiceWebhook(request())).status).toBe(500);
+      expect(tablesRead()).toEqual(["call_forwarding_attempts", "voice_sessions", "call_forwarding_attempts"]);
+      expect(chains[2].update).toHaveBeenCalledWith(expect.objectContaining({ status: "error", fallback_triggered_at: null }));
+      expect(mocks.releaseClaim).toHaveBeenCalledExactlyOnceWith("evt_voice_call_hangup", CLAIM_TOKEN);
+    });
+  });
+
+  describe("a slow first delivery, still running, claims the fallback just before the takeover tries to", () => {
+    it("makes sure the text goes out from the takeover, because the first delivery no longer owns the event", async () => {
+      mocks.unwrap.mockResolvedValue(callerHangup());
+      queueResults(
+        { data: ATTEMPT, error: null }, // read: nothing claimed yet
+        { data: null, error: null }, // our claim finds it already taken
+        { data: ABANDONED, error: null } // re-read: the first delivery has it
+      );
+
+      expect((await voiceWebhook(request())).status).toBe(200);
+      expect(chains[1].update).toHaveBeenCalledWith(expect.objectContaining({ status: "abandoned" }));
+      expect(mocks.sendMissedCallSMS).toHaveBeenCalledExactlyOnceWith(
+        ATTEMPT.caller_phone, ATTEMPT.business_id, ATTEMPT.call_session_id,
+        { sourceCallControlId: ATTEMPT.inbound_call_control_id, inboxOrigin: "missed" }
+      );
+      expect(mocks.completeEvent).toHaveBeenCalledOnce();
+    });
+
+    it("does the same for the owner-leg hangup", async () => {
+      mocks.unwrap.mockResolvedValue(ownerLegHangup());
+      queueResults(
+        { data: ATTEMPT, error: null },
+        { data: null, error: null },
+        { data: { ...ATTEMPT, status: "fallback_triggered", fallback_triggered_at: secondsAgo(0) }, error: null },
+        { data: null, error: null } // no AI answering session
+      );
+
+      expect((await voiceWebhook(request())).status).toBe(200);
+      expect(mocks.hangup).toHaveBeenCalledExactlyOnceWith(ATTEMPT.inbound_call_control_id, {});
+      expect(mocks.sendMissedCallSMS).toHaveBeenCalledOnce();
+    });
+
+    it.each(["connected", "ended"])("sends nothing when what won was the owner answering (attempt %s)", async (status) => {
+      mocks.unwrap.mockResolvedValue(callerHangup());
+      queueResults({ data: ATTEMPT, error: null }, { data: null, error: null }, { data: { ...ATTEMPT, status }, error: null });
+
+      expect((await voiceWebhook(request())).status).toBe(200);
+      expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+      expect(mocks.completeEvent).toHaveBeenCalledOnce();
+    });
+
+    it("sends nothing for an attempt recorded as ended, even one that carries a fallback time", async () => {
+      mocks.unwrap.mockResolvedValue(callerHangup());
+      queueResults({ data: ATTEMPT, error: null }, { data: null, error: null }, { data: { ...ATTEMPT, status: "ended", fallback_triggered_at: secondsAgo(1) }, error: null });
+
+      expect((await voiceWebhook(request())).status).toBe(200);
+      expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+    });
+
+    it("keeps the claim when the attempt cannot be re-read", async () => {
+      mocks.unwrap.mockResolvedValue(callerHangup());
+      queueResults({ data: ATTEMPT, error: null }, { data: null, error: null }, { data: null, error: { message: "connection reset" } });
+
+      expect((await voiceWebhook(request())).status).toBe(500);
+      expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+      expect(mocks.releaseClaim).not.toHaveBeenCalled();
+      expect(mocks.completeEvent).not.toHaveBeenCalled();
+    });
+  });
+
+  it("emails the owner again about a voicemail an earlier, dead delivery had already kept", async () => {
+    // That delivery most likely died before its email, which is not waited for, left.
+    mocks.saveVoicemailRecording.mockResolvedValue(true);
+    mocks.unwrap.mockResolvedValue(voiceEvent("call.recording.saved", { call_session_id: "sess_1", recording_id: "rec_1", client_state: RECORDING_STATE }));
+    queueResults({ data: { recording_id: "rec_1" }, error: null });
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.sendVoicemailLeftEmail).toHaveBeenCalledOnce();
+  });
+});
+
+describe("a first delivery of a hangup that finds the fallback already claimed", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const callerHangup = () => voiceEvent("call.hangup", { call_control_id: ATTEMPT.inbound_call_control_id, client_state: HANGUP_STATE });
+
+  it.each(["abandoned", "fallback_triggered", "error"])("leaves a freshly claimed %s attempt alone: its text is being sent right now", async (status) => {
+    mocks.unwrap.mockResolvedValue(callerHangup());
+    queueResults({ data: { ...ATTEMPT, status, fallback_triggered_at: secondsAgo(2) }, error: null });
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+    expect(mocks.hangup).not.toHaveBeenCalled();
+    expect(mocks.from).toHaveBeenCalledTimes(1);
+    expect(mocks.completeEvent).toHaveBeenCalledOnce();
+  });
+
+  it("draws the line at exactly 20 seconds", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-05T12:00:20.000Z"));
+    mocks.unwrap.mockResolvedValue(callerHangup());
+
+    queueResults({ data: { ...ATTEMPT, status: "abandoned", fallback_triggered_at: "2026-12-05T12:00:00.001Z" }, error: null });
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+
+    queueResults({ data: { ...ATTEMPT, status: "abandoned", fallback_triggered_at: "2026-12-05T12:00:00.000Z" }, error: null });
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.sendMissedCallSMS).toHaveBeenCalledOnce();
+  });
+
+  it("makes sure the text went out when the claim is old: whoever claimed it may have died, and the caller only now hung up", async () => {
+    // For example the answer handler claimed the fallback after a dial error
+    // and died. The caller sat in silence and has just given up.
+    mocks.unwrap.mockResolvedValue(callerHangup());
+    queueResults({ data: { ...ATTEMPT, status: "error", fallback_triggered_at: secondsAgo(45) }, error: null });
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(tablesRead()).toEqual(["call_forwarding_attempts", "voice_sessions"]);
+    expect(mocks.hangup).not.toHaveBeenCalled(); // the caller's leg is the one that just ended
+    expect(mocks.sendMissedCallSMS).toHaveBeenCalledExactlyOnceWith(
+      ATTEMPT.caller_phone, ATTEMPT.business_id, ATTEMPT.call_session_id,
+      { sourceCallControlId: ATTEMPT.inbound_call_control_id, inboxOrigin: "missed" }
+    );
+    expect(mocks.completeEvent).toHaveBeenCalledOnce();
+  });
+
+  it("does the same for an old abandoned claim", async () => {
+    mocks.unwrap.mockResolvedValue(callerHangup());
+    queueResults({ data: { ...ATTEMPT, status: "abandoned", fallback_triggered_at: secondsAgo(45) }, error: null });
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.sendMissedCallSMS).toHaveBeenCalledOnce();
+    expect(mocks.from).toHaveBeenCalledTimes(1);
+  });
+
+  it("still sends nothing for an old claim on an account set up to answer by voice", async () => {
+    mocks.unwrap.mockResolvedValue(callerHangup());
+    mocks.commercialConfiguration.mockResolvedValue(true);
+    queueResults({ data: { ...ATTEMPT, status: "fallback_triggered", fallback_triggered_at: secondsAgo(45) }, error: null });
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+  });
+
+  it("leaves a claim with an unreadable time alone", async () => {
+    mocks.unwrap.mockResolvedValue(callerHangup());
+    queueResults({ data: { ...ATTEMPT, status: "abandoned", fallback_triggered_at: "not-a-time" }, error: null });
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+  });
+
+  it("still ignores every further hangup of a call that connected and ended", async () => {
+    mocks.unwrap.mockResolvedValue(callerHangup());
+    queueResults({ data: { ...ATTEMPT, status: "ended", fallback_triggered_at: secondsAgo(45) }, error: null });
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+  });
+
+  it("re-opens the fallback and releases for a retry when the text for an old claim fails", async () => {
+    mocks.unwrap.mockResolvedValue(callerHangup());
+    mocks.sendMissedCallSMS.mockRejectedValue(new Error("provider unavailable"));
+    queueResults({ data: { ...ATTEMPT, status: "abandoned", fallback_triggered_at: secondsAgo(45) }, error: null }, { data: null, error: null });
+
+    expect((await voiceWebhook(request())).status).toBe(500);
+    expect(chains[1].update).toHaveBeenCalledWith(expect.objectContaining({ status: "error", fallback_triggered_at: null }));
+    expect(mocks.releaseClaim).toHaveBeenCalledExactlyOnceWith("evt_voice_call_hangup", CLAIM_TOKEN);
+  });
+
+  it("does not chase a fallback another delivery wins while this first delivery is claiming it", async () => {
+    // Not a takeover: the other delivery is live and owns its own retry.
+    mocks.unwrap.mockResolvedValue(callerHangup());
+    queueResults({ data: ATTEMPT, error: null }, { data: null, error: null });
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.from).toHaveBeenCalledTimes(2);
+    expect(mocks.sendMissedCallSMS).not.toHaveBeenCalled();
+  });
+});
+
+describe("one owner email per voicemail", () => {
+  const savedRecording = () => voiceEvent("call.recording.saved", { call_session_id: "sess_1", recording_id: "rec_1", client_state: RECORDING_STATE });
+
+  beforeEach(() => {
+    mocks.saveVoicemailRecording.mockResolvedValue(true);
+  });
+
+  it("emails the owner when the voicemail is new, having checked by recording id", async () => {
+    mocks.unwrap.mockResolvedValue(savedRecording());
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(tablesRead()).toEqual(["voicemail_recordings"]);
+    expect(chains[0].eq).toHaveBeenCalledWith("recording_id", "rec_1");
+    // Looked up before it is saved; afterwards the row exists either way.
+    expect(mocks.from.mock.invocationCallOrder[0]).toBeLessThan(mocks.saveVoicemailRecording.mock.invocationCallOrder[0]);
+    expect(mocks.sendVoicemailLeftEmail).toHaveBeenCalledOnce();
+  });
+
+  it("does not email again when another delivery of the same recording already kept it", async () => {
+    mocks.unwrap.mockResolvedValue(savedRecording());
+    queueResults({ data: { recording_id: "rec_1" }, error: null });
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    // Everything else still happens: the text is keyed, the save is a no-op.
+    expect(mocks.sendMissedCallSMS).toHaveBeenCalledOnce();
+    expect(mocks.saveVoicemailRecording).toHaveBeenCalledOnce();
+    expect(mocks.sendVoicemailLeftEmail).not.toHaveBeenCalled();
+    expect(mocks.completeEvent).toHaveBeenCalledOnce();
+  });
+
+  it("does not email again for a recording the AI call handler owns either", async () => {
+    mocks.handleStoredVoiceEvent.mockResolvedValue(true);
+    mocks.unwrap.mockResolvedValue(savedRecording());
+    queueResults({ data: { recording_id: "rec_1" }, error: null });
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.sendVoicemailLeftEmail).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["fails", () => queueResults({ data: null, error: { message: "connection reset" } })],
+    ["throws", () => mocks.from.mockImplementation(() => { throw new Error("socket hang up"); })],
+  ])("emails the owner when the check %s: not knowing never silences a voicemail", async (_label, arrange) => {
+    mocks.unwrap.mockResolvedValue(savedRecording());
+    arrange();
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.sendVoicemailLeftEmail).toHaveBeenCalledOnce();
+  });
+
+  it("emails the owner without waiting when the check hangs", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.unwrap.mockResolvedValue(savedRecording());
+      mocks.from.mockImplementation(() => {
+        const chain: Record<string, unknown> = {};
+        for (const m of ["select", "eq", "limit"]) chain[m] = () => chain;
+        chain.maybeSingle = () => new Promise(() => {});
+        return chain;
+      });
+
+      const pending = voiceWebhook(request());
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect((await pending).status).toBe(200);
+      expect(mocks.sendVoicemailLeftEmail).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not look anything up for a recording that cannot be kept", async () => {
+    mocks.unwrap.mockResolvedValue(voiceEvent("call.recording.saved", { call_session_id: "sess_1", client_state: RECORDING_STATE }));
+
+    expect((await voiceWebhook(request())).status).toBe(200);
+    expect(mocks.from).not.toHaveBeenCalled();
+    expect(mocks.saveVoicemailRecording).not.toHaveBeenCalled();
+    expect(mocks.sendVoicemailLeftEmail).toHaveBeenCalledOnce();
   });
 });

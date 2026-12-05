@@ -29,6 +29,7 @@ import { getActiveSmsNumberForBusiness } from "@/lib/messaging/phoneNumberLookup
 import {
   createMessagingProfile,
   createVoiceApplication,
+  assertSignupLinkReadyForFiling,
   registerBrand,
   registerCampaign,
 } from "@/lib/messaging/registration";
@@ -333,6 +334,8 @@ export async function attemptPaidLaunch(
     // captures one private request tuple, revalidates that exact brand and
     // local identity, then consumes the same tuple atomically. Pending or
     // blocked requests stop here, before any provider create.
+    // Stop a website link that could never be filed before any carrier work.
+    await assertSignupLinkReadyForFiling(businessId);
     await assertNoCarrierRejectionForBusiness(businessId);
     const existingBrandPreparation =
       await prepareExistingTelnyxBrandLinkForLaunch(businessId);

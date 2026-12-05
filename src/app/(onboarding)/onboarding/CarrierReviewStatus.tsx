@@ -13,6 +13,13 @@ import {
   type RejectionKind,
 } from '@/lib/onboarding/rejectionGuidance';
 import { replaceDefaultBrandName } from '@/lib/branding/presentation';
+import { normalizeHttpsGoalUrl } from '@/lib/goals/primaryGoal';
+import {
+  isFixableSignupLinkError,
+  isSignupLinkTooLong,
+  maxSignupLinkLength,
+  signupLinkTooLongMessage,
+} from '@/lib/messaging/registration/signupLinkLimit';
 import { supportHref } from '@/lib/support/constants';
 import { statusWarning, tile } from '@/lib/theme-v2/theme';
 
@@ -23,6 +30,108 @@ const SUPPORT_LINK_BASE =
   'inline-flex items-center justify-center rounded-full px-4 py-2 text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[var(--brand-primary)] dark:focus:ring-[var(--brand-primary-dark)]';
 const SUPPORT_LINK_PRIMARY =
   'bg-[var(--brand-primary)] text-white hover:bg-[var(--brand-primary-hover)] active:bg-[var(--brand-primary-active)] dark:bg-[var(--brand-primary-dark)] dark:text-[#16100b] dark:hover:bg-[var(--brand-primary-hover-dark)]';
+
+const LINK_INPUT_CLASS =
+  'w-full rounded-lg border border-[#e3dacc] bg-white px-3 py-2 text-stone-900 placeholder:text-stone-400 focus:border-[var(--brand-primary)] focus:outline-none focus:ring-2 focus:ring-[rgb(var(--brand-primary-rgb)/.25)] dark:border-white/[0.12] dark:bg-white/[0.06] dark:text-[#f5f5f5] dark:placeholder:text-[#666] dark:focus:border-[var(--brand-primary-dark)] dark:focus:ring-[rgb(var(--brand-primary-dark-rgb)/.30)]';
+
+const RETRY_FALLBACK = 'Could not retry registration right now.';
+const LINK_INVALID_MESSAGE =
+  'Enter your full website link, starting with https://';
+const LINK_SAVE_FALLBACK =
+  'Could not save your website link right now. Please try again.';
+
+type RetryOutcome =
+  | { status: 'unreachable' }
+  | {
+      status: 'answered';
+      ok: boolean;
+      error: string | null;
+      state: OnboardingState | null;
+    };
+
+async function requestRegistrationRetry(
+  businessId: string,
+  fetcher: typeof fetch
+): Promise<RetryOutcome> {
+  try {
+    const response = await fetcher('/api/onboarding/retry-registration', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ businessId }),
+    });
+    const payload = (await response.json().catch(() => ({}))) as {
+      error?: string;
+      state?: OnboardingState;
+    };
+    return {
+      status: 'answered',
+      ok: response.ok,
+      error: response.ok ? null : payload.error ?? RETRY_FALLBACK,
+      state: payload.state ?? null,
+    };
+  } catch {
+    return { status: 'unreachable' };
+  }
+}
+
+export type SignupLinkFixOutcome =
+  /** Nothing was sent: the link itself needs another look. */
+  | { status: 'link_rejected'; message: string }
+  /** The link was not saved, so registration was not retried. */
+  | { status: 'save_failed'; message: string }
+  /** The link is saved and registration was retried. */
+  | { status: 'retried'; retry: RetryOutcome };
+
+/**
+ * Saves a replacement website link through the same Settings endpoint the
+ * dashboard uses, then retries registration. The retry is never sent unless
+ * the save succeeded, so a failed save cannot burn another attempt on the
+ * old link.
+ */
+export async function saveSignupLinkAndRetry(args: {
+  businessId: string;
+  businessName: string | null | undefined;
+  link: string;
+  fetcher?: typeof fetch;
+}): Promise<SignupLinkFixOutcome> {
+  const fetcher = args.fetcher ?? fetch;
+  const normalized = normalizeHttpsGoalUrl(args.link);
+  if (!normalized) {
+    return { status: 'link_rejected', message: LINK_INVALID_MESSAGE };
+  }
+  if (isSignupLinkTooLong(args.businessName, normalized)) {
+    return {
+      status: 'link_rejected',
+      message: signupLinkTooLongMessage(args.businessName),
+    };
+  }
+
+  let response: Response;
+  try {
+    response = await fetcher('/api/settings/goal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ primary_goal: 'signup', goal_url: normalized }),
+    });
+  } catch {
+    return { status: 'save_failed', message: LINK_SAVE_FALLBACK };
+  }
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as {
+      error?: unknown;
+    } | null;
+    return {
+      status: 'save_failed',
+      message:
+        typeof payload?.error === 'string' ? payload.error : LINK_SAVE_FALLBACK,
+    };
+  }
+
+  return {
+    status: 'retried',
+    retry: await requestRegistrationRetry(args.businessId, fetcher),
+  };
+}
 
 export function CarrierReviewStatus({
   state,
@@ -45,8 +154,14 @@ export function CarrierReviewStatus({
   const [statusRefreshNotice, setStatusRefreshNotice] = useState<string | null>(
     null
   );
-  const operationInFlightRef = useRef<'retry' | 'refresh' | null>(null);
+  const [linkDraft, setLinkDraft] = useState(state.goalUrl ?? '');
+  const [linkSaving, setLinkSaving] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const operationInFlightRef = useRef<'retry' | 'refresh' | 'link' | null>(
+    null
+  );
   const registration = state.registration;
+  const businessName = state.businessInfo?.name;
 
   const carrierRejected =
     !registration.smsReady &&
@@ -123,7 +238,29 @@ export function CarrierReviewStatus({
             ? registration.brandStatus === 'approved' ? 'Preparing your SMS registration' : 'Business verification is in progress'
           : 'Carrier review is underway';
 
+  // Registration stopped because the "Go to my website" link cannot be filed
+  // with carriers (too long next to the business name, or not a valid https
+  // link). Retrying alone can never work, so the owner fixes the link here.
+  const canFixSignupLink =
+    !registration.smsReady &&
+    !carrierRejected &&
+    registration.holdReason !== 'held_no_ein' &&
+    registration.status === 'failed' &&
+    state.primaryGoal === 'signup' &&
+    (isFixableSignupLinkError(registration.error) ||
+      isFixableSignupLinkError(retryError));
+  const linkLimit = maxSignupLinkLength(businessName);
+
   const copy = statusCopy(state);
+
+  function applyRetryOutcome(outcome: RetryOutcome) {
+    if (outcome.status === 'unreachable') {
+      setRetryError(RETRY_FALLBACK);
+      return;
+    }
+    if (!outcome.ok) setRetryError(outcome.error ?? RETRY_FALLBACK);
+    onRetry(outcome.state);
+  }
 
   async function handleRetry() {
     if (operationInFlightRef.current) return;
@@ -133,28 +270,35 @@ export function CarrierReviewStatus({
     setStatusRefreshError(null);
     setStatusRefreshNotice(null);
     try {
-      const response = await fetch('/api/onboarding/retry-registration', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ businessId: state.businessId }),
-      });
-      const payload = (await response.json().catch(() => ({}))) as {
-        error?: string;
-        state?: OnboardingState;
-      };
-
-      if (!response.ok) {
-        setRetryError(payload.error ?? 'Could not retry registration right now.');
-        onRetry(payload.state ?? null);
-        return;
-      }
-
-      onRetry(payload.state ?? null);
-    } catch {
-      setRetryError('Could not retry registration right now.');
+      applyRetryOutcome(await requestRegistrationRetry(state.businessId, fetch));
     } finally {
       operationInFlightRef.current = null;
       setRetrying(false);
+    }
+  }
+
+  async function handleLinkFix() {
+    if (operationInFlightRef.current) return;
+    operationInFlightRef.current = 'link';
+    setLinkSaving(true);
+    setLinkError(null);
+    setRetryError(null);
+    setStatusRefreshError(null);
+    setStatusRefreshNotice(null);
+    try {
+      const outcome = await saveSignupLinkAndRetry({
+        businessId: state.businessId,
+        businessName,
+        link: linkDraft,
+      });
+      if (outcome.status === 'retried') {
+        applyRetryOutcome(outcome.retry);
+      } else {
+        setLinkError(outcome.message);
+      }
+    } finally {
+      operationInFlightRef.current = null;
+      setLinkSaving(false);
     }
   }
 
@@ -276,6 +420,59 @@ export function CarrierReviewStatus({
         </div>
       )}
 
+      {canFixSignupLink && (
+        <form
+          className={`space-y-3 p-4 ${tile}`}
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleLinkFix();
+          }}
+        >
+          <h3 className="text-sm font-semibold text-stone-900 dark:text-[#f5f5f5]">
+            Edit website link
+          </h3>
+          <p
+            id="carrier-review-link-help"
+            className="text-sm text-stone-600 dark:text-[#bdbdbf]"
+          >
+            {linkLimit >= 12
+              ? `Enter a website link that starts with https:// and is ${linkLimit} characters or fewer. Then we'll retry your registration.`
+              : "Enter a website link that starts with https://. Then we'll retry your registration."}
+          </p>
+          <label
+            htmlFor="carrier-review-link"
+            className="block text-sm font-medium text-stone-700 dark:text-[#d7d7d9]"
+          >
+            Website link
+          </label>
+          <input
+            id="carrier-review-link"
+            name="goal_url"
+            type="url"
+            placeholder="https://"
+            required
+            value={linkDraft}
+            onChange={(event) => setLinkDraft(event.target.value)}
+            disabled={linkSaving}
+            aria-describedby="carrier-review-link-help"
+            className={LINK_INPUT_CLASS}
+          />
+          {linkError && (
+            <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+              {replaceDefaultBrandName(linkError, brand.name)}
+            </p>
+          )}
+          <Button
+            type="submit"
+            loading={linkSaving}
+            disabled={retrying || statusRefreshing}
+            aria-busy={linkSaving}
+          >
+            Save link and retry
+          </Button>
+        </form>
+      )}
+
       {statusRefreshError && (
         <div
           role="alert"
@@ -301,7 +498,7 @@ export function CarrierReviewStatus({
             variant="secondary"
             onClick={handleStatusRefresh}
             loading={statusRefreshing}
-            disabled={retrying}
+            disabled={retrying || linkSaving}
             aria-busy={statusRefreshing}
           >
             <RefreshCcw className="mr-2 h-4 w-4" />
@@ -319,7 +516,7 @@ export function CarrierReviewStatus({
           >
             Contact support
           </a>
-        ) : registration.holdReason === 'held_no_ein' ? null : registration.status === 'failed' ||
+        ) : registration.holdReason === 'held_no_ein' || canFixSignupLink ? null : registration.status === 'failed' ||
           staleSubmitting ? (
           <div className="flex flex-col gap-3 sm:flex-row">
             {(registration.status === 'failed' || staleSubmitting) && (

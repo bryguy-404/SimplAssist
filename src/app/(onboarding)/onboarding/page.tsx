@@ -30,6 +30,7 @@ import { evaluateContentQuality } from '@/lib/contentQuality';
 import { replaceDefaultBrandName } from '@/lib/branding/presentation';
 import type { BusinessType } from '@/types/database';
 import { completeGoalSaveNavigation } from '@/lib/goals/primaryGoal';
+import { signupLinkLimitApplies } from '@/lib/messaging/registration/signupLinkLimit';
 import {
   displayStepForState,
   isCompletedChatOnlyState,
@@ -46,6 +47,7 @@ import {
 type StateResponse = {
   state?: OnboardingState;
   error?: string;
+  retryable?: unknown;
 };
 
 export default function OnboardingPage() {
@@ -61,6 +63,7 @@ export default function OnboardingPage() {
   const [finalizeRetryNonce, setFinalizeRetryNonce] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [finalizeCanRetry, setFinalizeCanRetry] = useState(true);
   // Website-scan results carried from Business Info to the Hours and
   // Services & FAQs steps so they can pre-fill editable fields. Convenience
   // only — never saved or submitted on their own, and saved DB data always
@@ -160,6 +163,7 @@ export default function OnboardingPage() {
         const failureAction = checkoutFinalizeFailureAction({
           responseOk: res.ok,
           payloadError: payload.error,
+          payloadRetryable: payload.retryable,
           hasState: Boolean(payload.state),
         });
         if (failureAction?.kind === 'resume_onboarding' && payload.state) {
@@ -175,6 +179,7 @@ export default function OnboardingPage() {
           return;
         }
         if (failureAction?.kind === 'retry_finalization') {
+          setFinalizeCanRetry(failureAction.canRetry);
           setLoadError(failureAction.message);
           return;
         }
@@ -218,6 +223,7 @@ export default function OnboardingPage() {
   function retryLoadOrFinalize() {
     if (checkoutSessionId) {
       finalizedSessionRef.current = null;
+      setFinalizeCanRetry(true);
       setLoadError(null);
       setFinalizeRetryNonce((value) => value + 1);
       return;
@@ -244,9 +250,11 @@ export default function OnboardingPage() {
             brand.name
           )}
         </p>
-        <Button type="button" onClick={retryLoadOrFinalize}>
-          {checkoutSessionId ? 'Retry finalization' : 'Try again'}
-        </Button>
+        {finalizeCanRetry ? (
+          <Button type="button" onClick={retryLoadOrFinalize}>
+            {checkoutSessionId ? 'Retry finalization' : 'Try again'}
+          </Button>
+        ) : null}
       </div>
     );
   }
@@ -378,6 +386,9 @@ export default function OnboardingPage() {
             showSmsResponseDelay={
               state.planSelection.effectivePlan !== 'chat_only'
             }
+            linkLimitApplies={signupLinkLimitApplies({
+              plan: state.planSelection.effectivePlan,
+            })}
             nextOnboardingStep={
               state.planSelection.effectivePlan === 'chat_only'
                 ? 'review_submit'

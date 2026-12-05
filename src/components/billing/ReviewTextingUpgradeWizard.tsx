@@ -8,6 +8,7 @@ import type { TextingUpgradeState } from "@/lib/billing/textingUpgrade";
 import { primaryCtaInlineClass, secondaryCtaClass } from "@/lib/glass";
 import { card, statusWarning } from "@/lib/theme-v2/theme";
 import { supportHref } from "@/lib/support/constants";
+import { TEXTING_UPGRADE_DISCOUNT_CODE, TEXTING_UPGRADE_DISCOUNT_MESSAGE } from "@/lib/stripe/textingUpgradeDiscount";
 
 export type ReviewUpgradeProviderState = {
   stage: "not_started" | "prepared" | "submitting" | "carrier_pending" | "approved" | "moving" | "review_ready" | "support_required";
@@ -26,12 +27,21 @@ const stageCopy: Record<ReviewUpgradeProviderState["stage"], string> = {
   review_ready: "Your number is ready",
   support_required: "Your number transition needs support",
 };
+const errorMessages: Record<string, string> = { ...SERVICE_AGREEMENT_ERRORS, [TEXTING_UPGRADE_DISCOUNT_CODE]: TEXTING_UPGRADE_DISCOUNT_MESSAGE };
+export function reviewUpgradeErrorMessage(code: unknown): string {
+  return typeof code === "string" && errorMessages[code] ? errorMessages[code] : "We couldn’t complete this step. Your saved progress is retained. Refresh the status before trying again, or contact support.";
+}
+/** The error banner. A discount cannot be fixed by retrying, so it links to support. */
+export function ReviewUpgradeErrorNotice({ message }: { message: string }) {
+  return <div role="alert" className={`rounded-xl p-4 ${statusWarning}`}>{message}{message === TEXTING_UPGRADE_DISCOUNT_MESSAGE
+    ? <> <Link className="underline" href={supportHref("billing")}>Contact support</Link></> : null}</div>;
+}
 async function read(path = "", body?: unknown) {
   const response = await fetch(endpoint + path, body === undefined ? { cache: "no-store" } : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(SERVICE_AGREEMENT_ERRORS[data.code ?? data.error] ?? "We couldn’t complete this step. Your saved progress is retained. Refresh the status before trying again, or contact support.");
+  if (!response.ok) throw new Error(reviewUpgradeErrorMessage(data.code ?? data.error));
   return data;
 }
 
@@ -90,7 +100,7 @@ export default function ReviewTextingUpgradeWizard({ state, onState, initialProv
       <p><strong>No additional activation fee.</strong> Your $35 package stays in place during carrier review. After your number moves, you can review the exact prorated payment for the $14/month difference. Your renewal date stays the same.</p>
       <p className="text-sm">Carrier approval is required. Review permission stays limited to review requests; other messages still need the appropriate customer permission.</p>
     </section>
-    {error && <div role="alert" className={`rounded-xl p-4 ${statusWarning}`}>{error}</div>}
+    {error && <ReviewUpgradeErrorNotice message={error} />}
     {state.message && <p role="status">{state.message}</p>}
     {paid ? <section className={`${card} space-y-3 p-5`}><h2 className="text-xl font-semibold">{active ? "Your Growth plan is active" : "Your upgrade payment is recorded"}</h2><p>{active ? "Your number and customer records stay with your account. Reviews now use your plan’s shared texting allowance." : "Your account’s current billing and service status still applies. Visit Billing or contact support to review any suspension or cancellation."}</p><Link className={primaryCtaInlineClass} href="/dashboard">Open dashboard</Link></section>
       : !upgradeId ? <section className={`${card} space-y-4 p-5`}><h2 className="text-xl font-semibold">Start with your saved business details</h2><p>We’ll show you the expanded application before submitting it. Your number will move only after approval and your confirmation.</p><button className={primaryCtaInlineClass} disabled={busy || !state.actions.canSelect} onClick={() => act("", { action: "select", plan: "sms_and_chat" })}>Review upgrade setup</button></section>

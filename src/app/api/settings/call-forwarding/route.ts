@@ -155,6 +155,45 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  // No SimplAssist number may be a forwarding destination, not only this
+  // account's own. Two accounts that forward to each other's SimplAssist
+  // numbers would pass a call back and forth without end. Checked whenever
+  // the resulting setting would use the number, so an old saved destination
+  // is caught the next time forwarding is switched on.
+  if (shouldValidateForwardToNumber && forwardToNumber) {
+    const { data: simplAssistNumber, error: destinationError } =
+      await supabaseAdmin
+        .from("phone_numbers")
+        .select("id")
+        .eq("phone_number", forwardToNumber)
+        .eq("is_active", true)
+        .limit(1)
+        .maybeSingle();
+
+    if (destinationError) {
+      console.error(
+        `[settings:call-forwarding] Failed to check the forwarding destination for business ${business.id}:`,
+        destinationError
+      );
+      return NextResponse.json(
+        { error: "Failed to validate call forwarding settings" },
+        { status: 500 }
+      );
+    }
+
+    if (simplAssistNumber) {
+      return NextResponse.json(
+        {
+          // No closing period: the settings screen adds one.
+          error:
+            "That number is a SimplAssist number. Calls can only be forwarded to a regular phone, like your cell or office line",
+          field: "forwardToNumber",
+        },
+        { status: 400 }
+      );
+    }
+  }
+
   const settingsUpdate: Record<string, boolean | string | null> = {
     call_forwarding_nudge_resolved_at:
       business.call_forwarding_nudge_resolved_at ?? new Date().toISOString(),

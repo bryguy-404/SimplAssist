@@ -13,6 +13,7 @@ vi.mock("@/lib/admin/auth", () => ({
   requireAdminUser: mocks.requireAdminUser,
 }));
 vi.mock("@/lib/admin/accountHealth.server", () => ({
+  ADMIN_ACCOUNT_HEALTH_LIST_CAP: 2000,
   loadAdminAccountHealthList: mocks.loadHealthList,
 }));
 vi.mock("@/lib/admin/partnerFilterOptions.server", () => ({
@@ -170,6 +171,27 @@ beforeEach(() => {
 });
 
 describe("AdminPage account lifecycle and health rendering", () => {
+  it("tells staff when the list reached the most accounts one load can return", async () => {
+    mocks.loadHealthList.mockResolvedValue(accountRecords(2000));
+
+    const html = renderToStaticMarkup(await AdminPage({}));
+
+    expect(html).toContain(
+      "Showing the newest accounts only. Search or filter to reach older ones.",
+    );
+    expect(html).toContain("of 2000");
+  });
+
+  it("shows no capped-list notice for a complete list above the old 1,000-row limit", async () => {
+    mocks.loadHealthList.mockResolvedValue(accountRecords(1500));
+
+    const html = renderToStaticMarkup(await AdminPage({}));
+
+    expect(html).not.toContain("Showing the newest accounts only");
+    expect(html).toContain("Search and filters work together.");
+    expect(html).toContain("of 1500");
+  });
+
   it("authenticates before one batch read and preserves lifecycle and metrics", async () => {
     mocks.loadHealthList.mockResolvedValue([
       record({

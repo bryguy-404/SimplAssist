@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
   revokeToken: vi.fn(),
   withGoogleAuthDeadline: vi.fn(),
+  closeGoogleCalendarReconnectNoticeOnDisconnect: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -20,6 +21,11 @@ vi.mock("@/lib/google/client", () => ({
     revokeToken: mocks.revokeToken,
   })),
   withGoogleAuthDeadline: mocks.withGoogleAuthDeadline,
+}));
+
+vi.mock("@/lib/google/reconnectNotice.server", () => ({
+  closeGoogleCalendarReconnectNoticeOnDisconnect:
+    mocks.closeGoogleCalendarReconnectNoticeOnDisconnect,
 }));
 
 import { POST } from "./route";
@@ -47,6 +53,7 @@ beforeEach(() => {
     error: null,
   });
   mocks.revokeToken.mockResolvedValue(undefined);
+  mocks.closeGoogleCalendarReconnectNoticeOnDisconnect.mockResolvedValue(true);
   mocks.withGoogleAuthDeadline.mockImplementation(
     async (promise: Promise<unknown>) => promise,
   );
@@ -171,5 +178,56 @@ describe("Google Calendar disconnect", () => {
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain(
       "patient@example.test",
     );
+  });
+});
+
+describe("Google Calendar disconnect and a pending reconnect notice", () => {
+  it("closes the unsent reconnect notice once the connection is removed", async () => {
+    const response = await POST();
+
+    expect(response.status).toBe(200);
+    expect(
+      mocks.closeGoogleCalendarReconnectNoticeOnDisconnect,
+    ).toHaveBeenCalledExactlyOnceWith(BUSINESS_ID);
+    expect(mocks.rpc).toHaveBeenCalledBefore(
+      mocks.closeGoogleCalendarReconnectNoticeOnDisconnect,
+    );
+  });
+
+  it("still succeeds when the notice could not be closed", async () => {
+    mocks.closeGoogleCalendarReconnectNoticeOnDisconnect.mockResolvedValue(false);
+
+    const response = await POST();
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ success: true });
+    expect(mocks.revokeToken).toHaveBeenCalledWith("google-access-token");
+  });
+
+  it("leaves the notice alone when the disconnect did not happen", async () => {
+    mocks.rpc.mockResolvedValue({
+      data: null,
+      error: { code: "55P03", message: "calendar_provider_operation_busy" },
+    });
+
+    const response = await POST();
+
+    expect(response.status).toBe(503);
+    expect(
+      mocks.closeGoogleCalendarReconnectNoticeOnDisconnect,
+    ).not.toHaveBeenCalled();
+  });
+
+  it("leaves the notice alone for a caller without workspace access", async () => {
+    mocks.requireWorkspaceRouteAccess.mockResolvedValue({
+      ok: false,
+      response: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+    });
+
+    await POST();
+
+    expect(
+      mocks.closeGoogleCalendarReconnectNoticeOnDisconnect,
+    ).not.toHaveBeenCalled();
   });
 });

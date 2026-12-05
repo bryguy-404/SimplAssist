@@ -15,7 +15,7 @@
     "start:review-worker": "tsx scripts/review-worker.ts",
     "lint": "next lint",
     "test": "vitest run",
-    "test:db:local": "node scripts/test-database-local.mjs",
+    "test:db:local": "node -e \"console.error('\\nnpm run test:db:local is switched off.\\n\\nIt wipes and rebuilds the shared local database (supabase_db_SimplAssist), which other work on this computer depends on, and it cannot run the current migrations.\\n\\nRun the database tests on a throwaway copy instead:\\n  1. Copy supabase/ to an empty folder outside the repo.\\n  2. Give the copy its own project_id and ports in supabase/config.toml.\\n  3. Start it, apply the migrations, then: npx supabase@2.115.0 test db supabase/tests/database --local\\n  4. Remove it with: npx supabase@2.115.0 stop --no-backup\\n\\nExact commands: docs/database-tests.md\\n');process.exit(1)\"",
     "audit:chat-only-phase0": "node scripts/chat-only-phase0-inventory.mjs",
     "audit:chat-only-phase4": "node scripts/chat-only-phase4-readiness.mjs",
     "audit:chat-only-phase5": "node scripts/chat-only-phase5-readiness.mjs",

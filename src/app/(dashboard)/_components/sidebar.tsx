@@ -16,6 +16,7 @@ import {
   LogOut,
   Lock,
   Star,
+  Voicemail,
 } from "lucide-react";
 import { BrandLogo } from "@/components/branding/BrandLogo";
 import { createBrowserClient } from "@/lib/supabase/client";
@@ -24,6 +25,7 @@ import { StaggeredMenuIcon } from "@/components/icons/staggered-menu-icon";
 import type { PrimaryGoal } from "@/types/database";
 
 const leadsNavItem = { href: "/leads", label: "Leads", icon: UserPlus };
+const voicemailsNavItem = { href: "/voicemails", label: "Voicemails", icon: Voicemail };
 
 const navItems = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -49,6 +51,7 @@ export default function Sidebar({
   canUseWidget = true,
   isPartnerManagedBilling = false,
   canUseReviews = false,
+  canUseVoicemails = false,
 }: {
   userEmail: string;
   websiteUrl: string | null;
@@ -60,6 +63,8 @@ export default function Sidebar({
   canUseWidget?: boolean;
   isPartnerManagedBilling?: boolean;
   canUseReviews?: boolean;
+  /** Plans that answer missed calls can receive voicemails. */
+  canUseVoicemails?: boolean;
 }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -74,9 +79,12 @@ export default function Sidebar({
   const reviewAwareNavItems = canUseReviews
     ? goalAwareNavItems.flatMap((item) => item.href === "/contacts" ? [item, { href: "/reviews", label: "Reviews", icon: Star }] : [item])
     : goalAwareNavItems;
-  const visibleNavItems = isPartnerManagedBilling
-    ? reviewAwareNavItems.filter((item) => item.href !== "/billing")
+  const voicemailAwareNavItems = canUseVoicemails
+    ? reviewAwareNavItems.flatMap((item) => item.href === "/conversations" ? [item, voicemailsNavItem] : [item])
     : reviewAwareNavItems;
+  const visibleNavItems = isPartnerManagedBilling
+    ? voicemailAwareNavItems.filter((item) => item.href !== "/billing")
+    : voicemailAwareNavItems;
 
   async function handleSignOut() {
     // Global scope (the default) is deliberate: it is the customer's only

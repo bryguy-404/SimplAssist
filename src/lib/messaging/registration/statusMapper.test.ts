@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
-import { mapCampaignStatus } from "./statusMapper";
+import { describe, expect, it, vi } from "vitest";
+import {
+  describeUnrecognizedBrandStatus,
+  mapBrandStatus,
+  mapCampaignStatus,
+} from "./statusMapper";
 
 const VERIFIED_PRODUCTION_EVENTS = [
   {
@@ -157,5 +161,97 @@ describe("mapCampaignStatus", () => {
       dbStatus: null,
       isTerminal: false,
     });
+  });
+});
+
+describe("mapBrandStatus", () => {
+  const approved = { dbStatus: "approved", isTerminal: true };
+  const rejected = { dbStatus: "rejected", isTerminal: true };
+  const waiting = { dbStatus: null, isTerminal: false };
+
+  it.each([
+    ["VERIFIED", "OK"],
+    ["VETTED_VERIFIED", "OK"],
+    ["VERIFIED", null],
+    ["verified", " ok "],
+    // A verified identity keeps winning over a contradictory status.
+    ["VERIFIED", "REGISTRATION_FAILED"],
+  ])("approves identity %s with status %s", (identityStatus, status) => {
+    expect(mapBrandStatus({ identityStatus, status })).toEqual(approved);
+    expect(describeUnrecognizedBrandStatus({ identityStatus, status })).toBeNull();
+  });
+
+  it.each([
+    ["UNVERIFIED", "REGISTRATION_FAILED"],
+    [" unverified ", " registration_failed "],
+  ])("rejects identity %s with status %s", (identityStatus, status) => {
+    expect(mapBrandStatus({ identityStatus, status })).toEqual(rejected);
+    expect(describeUnrecognizedBrandStatus({ identityStatus, status })).toBeNull();
+  });
+
+  it.each([
+    [null, "REGISTRATION_FAILED"],
+    [undefined, " registration_failed "],
+  ])("never rejects on a failure status that arrives without an identity (%s, %s)", (identityStatus, status) => {
+    expect(mapBrandStatus({ identityStatus, status })).toEqual({ dbStatus: null, isTerminal: false });
+    expect(describeUnrecognizedBrandStatus({ identityStatus, status })).toBe("identityStatus=none status=REGISTRATION_FAILED");
+  });
+
+  it.each([
+    ["UNVERIFIED", "REGISTRATION_PENDING"],
+    [null, "REGISTRATION_PENDING"],
+    [null, "OK"],
+    ["SELF_DECLARED", "OK"],
+    ["SELF_DECLARED", "REGISTRATION_FAILED"],
+  ])(
+    "leaves the account alone, quietly, for identity %s with status %s",
+    (identityStatus, status) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      expect(mapBrandStatus({ identityStatus, status })).toEqual(waiting);
+      expect(
+        describeUnrecognizedBrandStatus({ identityStatus, status })
+      ).toBeNull();
+      warn.mockRestore();
+    }
+  );
+
+  it.each([
+    ["UNVERIFIED", "OK", "identityStatus=UNVERIFIED status=OK"],
+    ["UNVERIFIED", null, "identityStatus=UNVERIFIED status=none"],
+    [null, "ACCEPTED", "identityStatus=none status=ACCEPTED"],
+    [null, "SUSPENDED", "identityStatus=none status=SUSPENDED"],
+    ["SOMETHING_NEW", "OK", "identityStatus=SOMETHING_NEW status=OK"],
+  ])(
+    "leaves the account alone and names the unknown status for identity %s with status %s",
+    (identityStatus, status, shape) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      expect(mapBrandStatus({ identityStatus, status })).toEqual(waiting);
+      expect(describeUnrecognizedBrandStatus({ identityStatus, status })).toBe(
+        shape
+      );
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("unknown brand status")
+      );
+      warn.mockRestore();
+    }
+  );
+
+  it("does not report a delivery that carries no status at all", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(mapBrandStatus({})).toEqual(waiting);
+    expect(describeUnrecognizedBrandStatus({})).toBeNull();
+    expect(
+      describeUnrecognizedBrandStatus({ identityStatus: "  ", status: "" })
+    ).toBeNull();
+    warn.mockRestore();
+  });
+
+  it("reduces provider text to plain enum characters before it is stored or emailed", () => {
+    expect(
+      describeUnrecognizedBrandStatus({
+        identityStatus: "<b>odd value</b>",
+        status: "x".repeat(200),
+      })
+    ).toBe(`identityStatus=_B_ODD_VALUE__B_ status=${"X".repeat(60)}`);
   });
 });

@@ -159,7 +159,27 @@ Afterwards, delete the simulation in Stripe (it also removes its test customer).
 
 ## Known limits (not changed here)
 
-- If Stripe's "payment succeeded" message is lost for good, voice pauses after the 6 hours until someone re-syncs the subscription. Section 5 is how to spot it.
+- ~~If Stripe's "payment succeeded" message is lost for good, voice pauses after the 6 hours until someone re-syncs the subscription.~~ Fixed in audit round 3 (app code, no database change): see "Self-heal for a lost Stripe message" below. Section 5 is still how to spot one.
 - Each Stripe subscription message still marks voice billing as pending for a second or two while the app re-reads Stripe.
 - While leftover minutes are being used in the moments before Stripe's rollover arrives, the owner's settings page reads "This billing period has ended" even though calls are answered.
 - `scripts/test-database-local.mjs` does not recognise timestamp-named migration files, so `npm run test:db:local` currently stops before running any test; its concurrency tests are also hard-wired to the shared local database's container name.
+
+## Self-heal for a lost Stripe message (audit round 3)
+
+Code: `src/lib/voice/renewalPaymentHeal.server.ts`, run from the voice maintenance heartbeat (`src/app/api/internal/voice/maintenance/route.ts`). App code only; no migration.
+
+What it does, at most once every 10 minutes:
+
+1. Finds Pro accounts whose current month still has no payment proof 2 hours after it started (Stripe normally charges within about 1 hour), and Pro accounts whose month ended more than 30 minutes ago without a new one arriving. It looks through every Pro account on every pass, so an older account cannot be hidden behind newer renewals.
+2. Asks Stripe about each one, the one that has waited longest first (at most 5 per pass, and the same account no more than once an hour).
+3. If Stripe says the invoice is paid, the subscription changed status, or Stripe is already on another month, it runs the normal subscription sync, which records the payment. Voice keeps answering instead of pausing at the 6-hour mark.
+4. If Stripe agrees the invoice is unpaid, it changes nothing. A real non-payment still pauses voice exactly as before.
+
+Limits:
+
+- It runs inside the heartbeat the voice worker sends. If the voice worker is down, nothing is healed until it is back (and no calls are being answered by the AI then anyway).
+- A healthy renewal costs no Stripe calls. Only an account that is already late is ever looked up.
+- The 10-minute pacing and the once-an-hour-per-account schedule are kept in the web server's memory. That assumes one web container, which is how the web service runs today. With several containers Stripe would be asked once per container: still correct, just more calls. Move that state to the database before scaling the web service out.
+- The scan stops at 10,000 Pro accounts per pass and logs a warning if it ever gets there.
+- Not verified against real Stripe: unit tests only (`renewalPaymentHeal.server.test.ts`).
+

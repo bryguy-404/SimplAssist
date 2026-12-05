@@ -166,7 +166,7 @@ describe("rejected-brand destructive authorization", () => {
         p_provider_id: BRAND_ID,
       })
     );
-    expect(mocks.deleteBrand).toHaveBeenCalledWith(BRAND_ID);
+    expect(mocks.deleteBrand).toHaveBeenCalledWith(BRAND_ID, { maxRetries: 0, timeout: 10_000 });
     expect(historyUpdates).toContainEqual({
       telnyx_deleted: true,
       deletion_error: null,

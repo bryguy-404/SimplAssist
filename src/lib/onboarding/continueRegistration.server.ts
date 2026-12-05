@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 import { telnyx } from "@/lib/messaging/client";
 import { attemptPaidLaunch } from "@/lib/billing/launch";
 import { extractRejectionReason, mapBrandStatus } from "@/lib/messaging/registration/statusMapper";
+import { alertUnrecognizedBrandStatus } from "@/lib/messaging/registration/unrecognizedBrandStatusAlert";
 import { REJECTION_SUPPORT_MESSAGE } from "./rejectionGuidance";
 
 const COLUMNS = "id,telnyx_brand_id,brand_status,onboarding_last_saved_at,onboarding_registration_status";
@@ -64,7 +65,15 @@ export async function reconcilePendingBrandRegistrations() {
         });
         if (remote.brandId !== row.telnyx_brand_id) throw new Error("pending_brand_identity_mismatch");
         const status = mapBrandStatus(remote).dbStatus;
-        if (status === null) continue;
+        if (status === null) {
+          // Unknown to the mapper: the customer stays pending, so tell staff
+          // (one email per brand and status; never throws).
+          await alertUnrecognizedBrandStatus({
+            businessId: row.id, brandId: row.telnyx_brand_id,
+            identityStatus: remote.identityStatus, status: remote.status, source: "status_check",
+          });
+          continue;
+        }
         const reason = status === "rejected" ? extractRejectionReason(remote as unknown as Record<string, unknown>) : null;
         let transition = supabaseAdmin.from("businesses").update({
           brand_status: status, brand_status_updated_at: new Date().toISOString(),

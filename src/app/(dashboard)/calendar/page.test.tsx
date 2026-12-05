@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => {
     getDashboardEntitledContext: vi.fn(),
     canUseFeature: vi.fn(),
     assertBookingOperationallyAllowed: vi.fn(),
+    googleCalendarNeedsReconnect: vi.fn(),
     BookingOperationalBlockedError,
     BookingOperationalStateError,
     OperationalControlsResolutionError,
@@ -75,11 +76,15 @@ vi.mock("@/lib/account/operationalControls.server", () => ({
   isOperationalControlsResolutionError: (error: unknown) =>
     error instanceof mocks.OperationalControlsResolutionError,
 }));
+vi.mock("@/lib/google/reconnectNotice.server", () => ({
+  googleCalendarNeedsReconnect: mocks.googleCalendarNeedsReconnect,
+}));
 
 import CalendarPage from "./page";
 
 const BUSINESS_ID = "00000000-0000-4000-8000-000000000001";
 const BOOKING_REQUEST_LIST_LIMIT = 200;
+const CREDENTIAL_VERSION = "11111111-1111-4111-8111-111111111111";
 
 interface QueryResult {
   data?: unknown;
@@ -133,8 +138,12 @@ function bookingRequest(
 function dashboardContext({
   bookingEnabled = false,
   bookingMode = "schedule_direct",
-  calendarToken = { google_email: "owner@example.com" } as {
+  calendarToken = {
+    google_email: "owner@example.com",
+    credential_version: CREDENTIAL_VERSION,
+  } as {
     google_email: string;
+    credential_version?: string;
   } | null,
   primaryGoal = null,
   requests = [] as ReturnType<typeof bookingRequest>[],
@@ -145,7 +154,7 @@ function dashboardContext({
 }: {
   bookingEnabled?: boolean;
   bookingMode?: "collect_info" | "schedule_direct";
-  calendarToken?: { google_email: string } | null;
+  calendarToken?: { google_email: string; credential_version?: string } | null;
   primaryGoal?: "book" | "signup" | "quote" | "callback" | null;
   requests?: ReturnType<typeof bookingRequest>[];
   listError?: unknown;
@@ -197,6 +206,7 @@ beforeEach(() => {
   mocks.getDashboardEntitledContext.mockResolvedValue(dashboardContext());
   mocks.canUseFeature.mockReturnValue(true);
   mocks.assertBookingOperationallyAllowed.mockResolvedValue(undefined);
+  mocks.googleCalendarNeedsReconnect.mockResolvedValue(false);
 });
 
 describe("Calendar page primary-goal boundary", () => {
@@ -581,5 +591,89 @@ describe("Calendar page event creation state", () => {
 
     expect(html).toContain("Google Calendar is available on Growth");
     expect(mocks.assertBookingOperationallyAllowed).not.toHaveBeenCalled();
+  });
+});
+
+describe("Calendar page rejected Google connection", () => {
+  it("checks the saved connection with the shared reconnect check", async () => {
+    const context = dashboardContext();
+    mocks.getDashboardEntitledContext.mockResolvedValueOnce(context);
+
+    const html = renderToStaticMarkup(await CalendarPage());
+
+    expect(context.queries.calendar.select).toHaveBeenCalledWith(
+      "google_email,credential_version"
+    );
+    expect(mocks.googleCalendarNeedsReconnect).toHaveBeenCalledWith(
+      BUSINESS_ID,
+      CREDENTIAL_VERSION
+    );
+    expect(html).not.toContain("Needs reconnecting");
+    expect(html).not.toContain("Google Calendar needs reconnecting");
+  });
+
+  it("shows the reconnect control instead of a connected Calendar", async () => {
+    mocks.googleCalendarNeedsReconnect.mockResolvedValue(true);
+
+    const html = renderToStaticMarkup(await CalendarPage());
+
+    expect(html).toContain("Needs reconnecting");
+    expect(html).toContain("owner@example.com");
+    expect(html).toContain("Reconnect Google Calendar");
+    expect(html).toContain("Disconnect");
+    expect(html).toContain("Google Calendar needs reconnecting");
+    expect(html).toContain(
+      "Your appointments will show here again once you reconnect."
+    );
+    expect(html).not.toContain('aria-label="Create event"');
+    expect(html).not.toContain("Connect your Google Calendar");
+    expect(html.indexOf("Needs reconnecting")).toBeLessThan(
+      html.indexOf("Google Calendar needs reconnecting")
+    );
+  });
+
+  it("shows the reconnect control even when booking is turned off", async () => {
+    mocks.getDashboardEntitledContext.mockResolvedValueOnce(
+      dashboardContext({ bookingEnabled: false })
+    );
+    mocks.googleCalendarNeedsReconnect.mockResolvedValue(true);
+
+    const html = renderToStaticMarkup(await CalendarPage());
+
+    expect(html).toContain("Reconnect Google Calendar");
+  });
+
+  it("does not run the reconnect check without a saved connection", async () => {
+    mocks.getDashboardEntitledContext.mockResolvedValueOnce(
+      dashboardContext({ bookingEnabled: true, calendarToken: null })
+    );
+    mocks.googleCalendarNeedsReconnect.mockResolvedValue(true);
+
+    const html = renderToStaticMarkup(await CalendarPage());
+
+    expect(mocks.googleCalendarNeedsReconnect).not.toHaveBeenCalled();
+    expect(html).not.toContain("Needs reconnecting");
+    expect(html).toContain("Connect your Google Calendar");
+  });
+
+  it("marks the saved account as needing a reconnect on a plan without Calendar, with no reconnect button", async () => {
+    mocks.canUseFeature.mockReturnValue(false);
+    mocks.googleCalendarNeedsReconnect.mockResolvedValue(true);
+
+    const html = renderToStaticMarkup(await CalendarPage());
+
+    expect(html).toContain("Google Calendar is available on Growth");
+    expect(html).toContain("Needs reconnecting");
+    expect(html).toContain("Disconnect");
+    expect(html).not.toContain("Reconnect Google Calendar");
+  });
+
+  it("keeps the saved account shown as connected on a plan without Calendar when Google still accepts it", async () => {
+    mocks.canUseFeature.mockReturnValue(false);
+
+    const html = renderToStaticMarkup(await CalendarPage());
+
+    expect(html).toContain("Connected");
+    expect(html).not.toContain("Needs reconnecting");
   });
 });

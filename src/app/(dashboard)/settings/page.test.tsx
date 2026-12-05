@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   aiSettingsForm: vi.fn(),
   isSettingsRegistrationLocked: vi.fn(),
   richerWebsiteScanEnabled: vi.fn(),
+  googleCalendarNeedsReconnect: vi.fn(),
 }));
 
 vi.mock('next/navigation', () => ({ redirect: mocks.redirect }));
@@ -37,6 +38,9 @@ vi.mock('@/lib/settings/registrationLock.server', () => ({
 }));
 vi.mock('@/lib/website-scans/rollout.server', () => ({
   isRicherWebsiteScanEnabledForBusiness: mocks.richerWebsiteScanEnabled,
+}));
+vi.mock('@/lib/google/reconnectNotice.server', () => ({
+  googleCalendarNeedsReconnect: mocks.googleCalendarNeedsReconnect,
 }));
 vi.mock('@/components/settings/AISettingsForm', () => ({
   default: (props: unknown) => {
@@ -109,6 +113,7 @@ const AI_SETTINGS = {
 const CALENDAR_TOKEN = {
   business_id: BUSINESS_ID,
   google_email: 'owner@example.com',
+  credential_version: '00000000-0000-4000-8000-0000000000c1',
 };
 const RETAINED_GOAL_URL = 'https://example.com/retained';
 const SIGNUP_GOAL_URL = 'https://example.com/signup';
@@ -209,6 +214,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.getOwnerVoiceSettings.mockResolvedValue(null);
   mocks.richerWebsiteScanEnabled.mockReturnValue(true);
+  mocks.googleCalendarNeedsReconnect.mockResolvedValue(false);
   queryRecorders.clear();
   tableData = {
     ai_settings: AI_SETTINGS,
@@ -569,6 +575,45 @@ describe('SettingsPage Calendar status parsing', () => {
 });
 
 describe('SettingsPage richer scan rollout', () => {
+  it('tells the AI settings form when Google has rejected the stored calendar connection', async () => {
+    mocks.googleCalendarNeedsReconnect.mockResolvedValue(true);
+
+    renderToStaticMarkup(await SettingsPage({}));
+
+    expect(mocks.googleCalendarNeedsReconnect).toHaveBeenCalledWith(
+      BUSINESS_ID,
+      CALENDAR_TOKEN.credential_version
+    );
+    expect(mocks.aiSettingsForm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        calendarConnected: true,
+        calendarNeedsReconnect: true,
+      })
+    );
+  });
+
+  it('shows a healthy connection as connected and skips the check when nothing is connected', async () => {
+    renderToStaticMarkup(await SettingsPage({}));
+    expect(mocks.aiSettingsForm).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        calendarConnected: true,
+        calendarNeedsReconnect: false,
+      })
+    );
+
+    mocks.googleCalendarNeedsReconnect.mockClear();
+    tableData = { ...tableData, google_calendar_tokens: null };
+    renderToStaticMarkup(await SettingsPage({}));
+
+    expect(mocks.googleCalendarNeedsReconnect).not.toHaveBeenCalled();
+    expect(mocks.aiSettingsForm).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        calendarConnected: false,
+        calendarNeedsReconnect: false,
+      })
+    );
+  });
+
   it('hides the Assistant Knowledge entry point outside the canary rollout', async () => {
     mocks.richerWebsiteScanEnabled.mockReturnValue(false);
 

@@ -15,6 +15,10 @@ import { GiftCodeSender } from "./GiftCodeSender";
 
 export const dynamic = "force-dynamic";
 
+// The log shows this many sends. One more is read so the page can tell
+// staff, in words, when older sends exist that it is not showing.
+const GIFT_CODE_LOG_LIMIT = 100;
+
 type GiftCodeSendRow = {
   id: string;
   created_at: string;
@@ -50,6 +54,7 @@ export default async function AdminGiftCodesPage() {
 
   let rows: GiftCodeSendRow[] = [];
   let logAvailable = true;
+  let olderSendsHidden = false;
   try {
     const result = await supabaseAdmin
       .from("gift_code_sends")
@@ -57,10 +62,14 @@ export default async function AdminGiftCodesPage() {
         "id, created_at, recipient_email, recipient_first_name, code, offer_summary, sent_by_email, status, sent_at",
       )
       .order("created_at", { ascending: false })
-      .limit(100)
+      .limit(GIFT_CODE_LOG_LIMIT + 1)
       .returns<GiftCodeSendRow[]>();
     if (result.error) logAvailable = false;
-    else rows = result.data ?? [];
+    else {
+      const loaded = result.data ?? [];
+      olderSendsHidden = loaded.length > GIFT_CODE_LOG_LIMIT;
+      rows = loaded.slice(0, GIFT_CODE_LOG_LIMIT);
+    }
   } catch {
     logAvailable = false;
   }
@@ -86,7 +95,11 @@ export default async function AdminGiftCodesPage() {
       <section className={`overflow-hidden ${card}`}>
         <div className="border-b border-[#ece4d8] px-5 py-4 dark:border-white/[0.10]">
           <h2 className={`font-semibold ${ink}`}>Sent so far</h2>
-          <p className={`mt-1 text-xs ${bodyFaint}`}>Newest first · last 100</p>
+          <p className={`mt-1 text-xs ${bodyFaint}`}>
+            {olderSendsHidden
+              ? `Showing the newest ${GIFT_CODE_LOG_LIMIT} only. Older sends are not listed here.`
+              : "Newest first"}
+          </p>
         </div>
 
         {!logAvailable ? (

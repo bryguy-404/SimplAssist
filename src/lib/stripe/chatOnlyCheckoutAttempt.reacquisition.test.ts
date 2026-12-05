@@ -75,6 +75,8 @@ describe("readChatOnlyReacquisitionDecision", () => {
       attemptId: ATTEMPT_ID,
       subscriptionId: SUBSCRIPTION_ID,
       customerId: CUSTOMER_ID,
+      // The stored Checkout Session is what a later close is checked against.
+      sessionId: SESSION_ID,
     });
   });
 
@@ -98,6 +100,7 @@ describe("readChatOnlyReacquisitionDecision", () => {
       attemptId: ATTEMPT_ID,
       subscriptionId: null,
       customerId: null,
+      sessionId: null,
     });
   });
 
@@ -121,8 +124,56 @@ describe("readChatOnlyReacquisitionDecision", () => {
       attemptId: ATTEMPT_ID,
       subscriptionId: SUBSCRIPTION_ID,
       customerId: CUSTOMER_ID,
+      sessionId: SESSION_ID,
     });
   });
+
+  it("reports no stored Checkout Session when the database sends none", async () => {
+    mocks.rpc.mockResolvedValue({
+      data: {
+        decision: "resume_live",
+        attempt_id: ATTEMPT_ID,
+        stripe_subscription_id: SUBSCRIPTION_ID,
+        stripe_customer_id: CUSTOMER_ID,
+      },
+      error: null,
+    });
+
+    await expect(
+      readChatOnlyReacquisitionDecision(BUSINESS_ID),
+    ).resolves.toEqual({
+      decision: "resume_live",
+      attemptId: ATTEMPT_ID,
+      subscriptionId: SUBSCRIPTION_ID,
+      customerId: CUSTOMER_ID,
+      sessionId: null,
+    });
+  });
+
+  it.each(["resume_live", "retirement_required"])(
+    "does not accept a %s answer whose stored Checkout Session id is not one",
+    async (decision) => {
+      for (const sessionId of ["sub_notasession", "", 42, "cs_bad id"]) {
+        mocks.rpc.mockResolvedValue({
+          data: {
+            decision,
+            attempt_id: ATTEMPT_ID,
+            stripe_subscription_id: SUBSCRIPTION_ID,
+            stripe_customer_id: CUSTOMER_ID,
+            stripe_checkout_session_id: sessionId,
+          },
+          error: null,
+        });
+
+        await expect(
+          readChatOnlyReacquisitionDecision(BUSINESS_ID),
+        ).resolves.toEqual({
+          decision: "unavailable",
+          reason: "invalid_response",
+        });
+      }
+    },
+  );
 
   it("keeps the database's reason for an unavailable account", async () => {
     mocks.rpc.mockResolvedValue({

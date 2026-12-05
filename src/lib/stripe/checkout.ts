@@ -21,6 +21,13 @@ import {
   retireChatOnlyCheckoutAttempt,
 } from "./chatOnlyCheckoutAttempt.server";
 import {
+  ChatOnlyReacquisitionUnavailableError,
+  isAttemptCheckoutSession,
+  readEndedChatOnlySubscription,
+  stripeObjectId,
+  tryCloseFinishedUnpaidChatOnlyAttempt,
+} from "./chatOnlyAttemptRetirement.server";
+import {
   syncCheckoutSession,
   syncStripeSubscription,
   type SyncedCheckout,
@@ -31,6 +38,7 @@ import {
 } from "./giftDiscount";
 
 export { ChatOnlyStripePriceConfigurationError } from "./chatOnlyPrice";
+export { ChatOnlyReacquisitionUnavailableError } from "./chatOnlyAttemptRetirement.server";
 export {
   canStartChatOnlyReacquisition,
   ChatOnlyCheckoutAttemptConflictError,
@@ -56,18 +64,6 @@ export class ChatOnlyCheckoutRecoveredCompletionError extends Error {
   constructor(readonly synced: SyncedCheckout) {
     super("chat_only_checkout_recovered_completion");
     this.name = "ChatOnlyCheckoutRecoveredCompletionError";
-  }
-}
-
-/**
- * A new Chat Only Checkout cannot start on its own for this account: the
- * database does not support it yet, or its history needs a person to look.
- * The customer keeps the existing contact-support answer.
- */
-export class ChatOnlyReacquisitionUnavailableError extends Error {
-  constructor() {
-    super("chat_only_reacquisition_unavailable");
-    this.name = "ChatOnlyReacquisitionUnavailableError";
   }
 }
 
@@ -379,6 +375,35 @@ async function resolveKnownChatOnlySession(
       ? attempt.unpaidSubscription
       : null;
 
+  if (
+    unpaid &&
+    (session.status === "expired" || session.status === "complete") &&
+    !isAttemptCheckoutSession(session, {
+      businessId: attempt.businessId,
+      ...unpaid,
+      sessionId: session.id,
+    })
+  ) {
+    // The attempt holds one subscription and this Checkout names another
+    // (or, completed, names none). The subscription the attempt holds being
+    // over then says nothing about what this Checkout sold: closing the
+    // attempt could shut out a subscription the customer paid for and let a
+    // second one be sold. Nothing is closed and nothing new starts; a person
+    // has to look.
+    console.error(
+      "[stripe:chat-checkout] Checkout does not match the subscription on its attempt; left for support",
+      {
+        businessId: attempt.businessId,
+        attemptId: attempt.attemptId,
+        checkoutSessionId: session.id,
+        checkoutSessionStatus: session.status,
+        attemptSubscriptionId: unpaid.subscriptionId,
+        checkoutSubscriptionId: stripeObjectId(session.subscription),
+      },
+    );
+    throw new ChatOnlyReacquisitionUnavailableError();
+  }
+
   if (session.status === "expired") {
     if (unpaid) {
       // An attempt that holds a subscription cannot simply expire: that
@@ -446,8 +471,9 @@ async function resolveKnownChatOnlySession(
 /**
  * Decides, before acquisition, whether a new Chat Only Checkout may start for
  * a business whose subscription row says "ended". Returns the never-paid
- * subscription of a live attempt when there is one (it is dealt with once
- * that attempt's Checkout Session is known to be over), otherwise null.
+ * subscription of a live attempt when there is one, otherwise null. Such an
+ * attempt is closed here when Stripe already reports it finished; if not, it
+ * is dealt with once acquisition returns its Checkout Session.
  */
 async function prepareChatOnlyReacquisition(
   businessId: string,
@@ -462,13 +488,34 @@ async function prepareChatOnlyReacquisition(
   }
 
   if (decision.decision === "resume_live") {
-    return decision.subscriptionId && decision.customerId
-      ? {
-          attemptId: decision.attemptId,
-          subscriptionId: decision.subscriptionId,
-          customerId: decision.customerId,
-        }
-      : null;
+    if (!decision.subscriptionId || !decision.customerId) {
+      return null;
+    }
+    const unpaid = {
+      attemptId: decision.attemptId,
+      subscriptionId: decision.subscriptionId,
+      customerId: decision.customerId,
+    };
+    // A live attempt whose first payment never succeeded. When Stripe already
+    // reports both its subscription and its Checkout Session as over, close
+    // it now, before acquisition: acquisition compares the new request's
+    // price and return address with the old attempt and would refuse a
+    // changed one, and that refusal could otherwise never clear. The old
+    // Session is checked against the attempt itself, not against this
+    // request. Once closed, the attempt is no longer live, so this same
+    // request goes on to acquisition, which decides afresh under its own
+    // lock and hands out a new attempt, exactly as it does after a paid
+    // subscription was retired.
+    //
+    // Anything short of "both over", and any failure, changes nothing here:
+    // the request carries on as it always did, and `unpaid` is used only if
+    // acquisition still returns this same attempt.
+    await tryCloseFinishedUnpaidChatOnlyAttempt({
+      businessId,
+      ...unpaid,
+      sessionId: decision.sessionId,
+    });
+    return unpaid;
   }
 
   if (decision.decision === "retirement_required") {
@@ -490,72 +537,6 @@ async function prepareChatOnlyReacquisition(
   }
 
   throw new ChatOnlyReacquisitionUnavailableError();
-}
-
-type EndedChatOnlySubscription =
-  | { outcome: "terminal"; status: "canceled" | "incomplete_expired" }
-  | { outcome: "pending_expiry" }
-  | { outcome: "live"; subscription: Stripe.Subscription }
-  | { outcome: "unsupported" };
-
-/**
- * Re-reads the earlier subscription from Stripe and classifies what Stripe
- * says now. Only `canceled` and `incomplete_expired` are terminal: Stripe
- * never bills or reactivates either. Every other status can still change.
- */
-async function readEndedChatOnlySubscription(expected: {
-  businessId: string;
-  attemptId: string;
-  subscriptionId: string;
-  customerId: string;
-}): Promise<EndedChatOnlySubscription> {
-  let subscription: Stripe.Subscription;
-  try {
-    subscription = await stripe.subscriptions.retrieve(
-      expected.subscriptionId,
-    );
-  } catch (error) {
-    // Stripe has no such subscription, so nothing can be proven about it and
-    // retrying will never help: a person has to look. Every other failure
-    // (network, rate limit) passes through and can be retried.
-    if (isMissingStripeObject(error)) {
-      throw new ChatOnlyReacquisitionUnavailableError();
-    }
-    throw error;
-  }
-
-  // The object must be the exact subscription this attempt created for this
-  // business. Anything else is not evidence about it.
-  if (
-    subscription.id !== expected.subscriptionId ||
-    stripeObjectId(subscription.customer) !== expected.customerId ||
-    subscription.metadata?.business_id !== expected.businessId ||
-    subscription.metadata?.plan !== "chat_only" ||
-    subscription.metadata?.checkout_attempt_id !== expected.attemptId
-  ) {
-    throw new ChatOnlyReacquisitionUnavailableError();
-  }
-
-  switch (subscription.status) {
-    case "canceled":
-    case "incomplete_expired":
-      return { outcome: "terminal", status: subscription.status };
-    case "incomplete":
-      return { outcome: "pending_expiry" };
-    case "active":
-    case "trialing":
-    case "past_due":
-      return { outcome: "live", subscription };
-    default:
-      // unpaid, paused, or a status this code does not know: a person decides.
-      return { outcome: "unsupported" };
-  }
-}
-
-function isMissingStripeObject(error: unknown): boolean {
-  if (typeof error !== "object" || error === null) return false;
-  const { code, statusCode } = error as { code?: unknown; statusCode?: unknown };
-  return code === "resource_missing" && statusCode === 404;
 }
 
 /** As above, but anything short of terminal stops the request. */
@@ -662,12 +643,6 @@ function timestampSeconds(value: string): number {
     throw new Error("chat_only_checkout_session_expiry_invalid");
   }
   return milliseconds / 1_000;
-}
-
-function stripeObjectId(
-  value: string | { id: string } | null,
-): string | null {
-  return typeof value === "string" ? value : (value?.id ?? null);
 }
 
 function isStripeIdempotencyInUseError(error: unknown): boolean {

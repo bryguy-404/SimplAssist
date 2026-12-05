@@ -8,11 +8,17 @@ interface GoogleCalendarConnectProps {
   connectedEmail: string | null;
   isConnected?: boolean;
   canConnect?: boolean;
+  /**
+   * Google has rejected the stored connection, so it cannot be used even
+   * though it is still on file. Shown instead of "Connected".
+   */
+  needsReconnect?: boolean;
 }
 export default function GoogleCalendarConnect({
   connectedEmail,
   isConnected = connectedEmail !== null,
   canConnect = true,
+  needsReconnect = false,
 }: GoogleCalendarConnectProps) {
   const router = useRouter();
   const [disconnecting, setDisconnecting] = useState(false);
@@ -34,6 +40,52 @@ export default function GoogleCalendarConnect({
       setDisconnecting(false);
     }
   };
+
+  if (isConnected && needsReconnect) {
+    return (
+      <div className="flex flex-col gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-3 h-3 shrink-0 rounded-full bg-amber-500" />
+          <div>
+            <p className="text-sm font-medium text-stone-900 dark:text-[#f5f5f5]">
+              Needs reconnecting
+            </p>
+            {connectedEmail && (
+              <p className="text-xs text-stone-500 dark:text-[#bdbdbf]">
+                {connectedEmail}
+              </p>
+            )}
+          </div>
+        </div>
+        <p className="text-xs text-stone-600 dark:text-[#bdbdbf]">
+          Google stopped accepting this connection, so your assistant can&apos;t
+          check your availability or book on your calendar right now.
+          {canConnect
+            ? ' Reconnect with the same Google account to turn it back on.'
+            : ''}
+        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          {canConnect && (
+            <button
+              type="button"
+              onClick={handleConnect}
+              className="px-4 py-2 text-sm rounded-full bg-stone-900 text-white hover:bg-stone-800 dark:bg-[#f5f5f5] dark:text-stone-900 dark:hover:bg-white"
+            >
+              Reconnect Google Calendar
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleDisconnect}
+            disabled={disconnecting}
+            className="px-4 py-2 text-sm rounded-full border border-red-300 dark:border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 disabled:opacity-50"
+          >
+            {disconnecting ? 'Disconnecting...' : 'Disconnect'}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (isConnected) {
     return (

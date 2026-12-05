@@ -8,6 +8,14 @@ import {
 } from "@/lib/messaging/registration/riskScreening";
 import { A2P_RISK_PASSED_MESSAGE } from "@/lib/messaging/registration/riskCategories";
 
+/** The account was deleted, so there is nothing left to approve. */
+export class A2pRiskReviewAccountDeletedError extends Error {
+  constructor() {
+    super("[a2p-risk:admin] Account is deleted");
+    this.name = "A2pRiskReviewAccountDeletedError";
+  }
+}
+
 export async function approveA2pRiskReview(args: {
   businessId: string;
   note: string;
@@ -15,6 +23,19 @@ export async function approveA2pRiskReview(args: {
   acknowledgeFeeRisk: true;
 }): Promise<{ status: "admin_approved"; inputHash: string }> {
   const { businessId, note, reviewedBy } = args;
+  // A deleted account keeps only a scrubbed record. Refuse before anything is
+  // read or written, so a reviewer's note is never stored against it.
+  const { data: account, error: accountError } = await supabaseAdmin
+    .from("businesses")
+    .select("deleted_at")
+    .eq("id", businessId)
+    .maybeSingle<{ deleted_at: string | null }>();
+  if (accountError) {
+    throw new Error(
+      `[a2p-risk:admin] Failed to read ${businessId}: ${accountError.message}`
+    );
+  }
+  if (account?.deleted_at) throw new A2pRiskReviewAccountDeletedError();
   const { input } = await buildA2pRiskInputForBusiness(businessId);
   const inputHash = hashA2pRiskInput(input);
   const now = new Date().toISOString();
@@ -32,6 +53,7 @@ export async function approveA2pRiskReview(args: {
       a2p_risk_review_updated_at: now,
     })
     .eq("id", businessId)
+    .is("deleted_at", null)
     .or(
       [
         "a2p_risk_review_status.is.null",

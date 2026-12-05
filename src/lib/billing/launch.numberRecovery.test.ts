@@ -70,6 +70,7 @@ vi.mock("@/lib/messaging/numbers", async (importOriginal) => {
   };
 });
 vi.mock("@/lib/messaging/registration", () => ({
+  assertSignupLinkReadyForFiling: vi.fn(),
   registerBrand: mocks.registerBrand,
   registerCampaign: mocks.registerCampaign,
   createMessagingProfile: mocks.createMessagingProfile,

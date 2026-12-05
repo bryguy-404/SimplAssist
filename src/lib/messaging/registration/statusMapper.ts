@@ -22,39 +22,94 @@ export interface CampaignStatusInput {
 // node_modules/telnyx/resources/messaging-10dlc/brand/brand.d.ts):
 //   identityStatus: VERIFIED | UNVERIFIED | SELF_DECLARED | VETTED_VERIFIED
 //   status:         OK | REGISTRATION_PENDING | REGISTRATION_FAILED
+type BrandStatusKind =
+  | "approved"
+  | "rejected"
+  | "pending"
+  | "self_declared"
+  | "heartbeat"
+  | "unknown";
+
+function classifyBrandStatus(
+  identity: string | null,
+  status: string | null
+): BrandStatusKind {
+  if (identity === "VERIFIED" || identity === "VETTED_VERIFIED") {
+    return "approved";
+  }
+
+  // Only the full shape rejects. A failure status with no identity field is
+  // left unknown on purpose: a webhook is not enough to turn an account (which
+  // may already be approved) into "rejected" and email the customer. The
+  // pending-brand sweep reads the whole brand from the carrier and decides.
+  if (identity === "UNVERIFIED" && status === "REGISTRATION_FAILED") {
+    return "rejected";
+  }
+
+  if (
+    status === "REGISTRATION_PENDING" &&
+    (identity === "UNVERIFIED" || identity === null)
+  ) {
+    return "pending";
+  }
+
+  if (identity === "SELF_DECLARED") return "self_declared";
+
+  // Heartbeat / metadata sync without status transition.
+  if (identity === null && status === "OK") return "heartbeat";
+
+  return "unknown";
+}
+
 export function mapBrandStatus(input: BrandStatusInput): MappedStatus {
   const identity = normalizeStatus(input.identityStatus);
   const status = normalizeStatus(input.status);
 
-  if (identity === "VERIFIED" || identity === "VETTED_VERIFIED") {
-    return { dbStatus: "approved", isTerminal: true };
+  switch (classifyBrandStatus(identity, status)) {
+    case "approved":
+      return { dbStatus: "approved", isTerminal: true };
+    case "rejected":
+      return { dbStatus: "rejected", isTerminal: true };
+    case "pending":
+    case "heartbeat":
+      return { dbStatus: null, isTerminal: false };
+    case "self_declared":
+      // Sole Proprietor OTP path — Phase 11 territory. Audit only here.
+      console.warn(
+        "[statusMapper] SELF_DECLARED brand status received — Phase 11 OTP flow, ignoring"
+      );
+      return { dbStatus: null, isTerminal: false };
+    case "unknown":
+      console.warn(
+        `[statusMapper] unknown brand status: identityStatus=${identity} status=${status}`
+      );
+      return { dbStatus: null, isTerminal: false };
   }
+}
 
-  if (identity === "UNVERIFIED" && status === "REGISTRATION_FAILED") {
-    return { dbStatus: "rejected", isTerminal: true };
-  }
+/**
+ * Names a brand status the mapper does not understand, or returns null when
+ * it does. The account is left untouched for such a status, so the customer
+ * would otherwise wait in "pending" with nobody told; callers pass the result
+ * to the staff alert.
+ *
+ * An event that carries no status fields at all is not reported: that is a
+ * metadata-only delivery, not a status. Values are reduced to plain enum
+ * characters so the result is safe to store, compare and email.
+ */
+export function describeUnrecognizedBrandStatus(
+  input: BrandStatusInput
+): string | null {
+  const identity = normalizeStatus(input.identityStatus);
+  const status = normalizeStatus(input.status);
+  if (identity === null && status === null) return null;
+  if (classifyBrandStatus(identity, status) !== "unknown") return null;
+  return `identityStatus=${enumText(identity)} status=${enumText(status)}`;
+}
 
-  if (identity === "UNVERIFIED" && status === "REGISTRATION_PENDING") {
-    return { dbStatus: null, isTerminal: false };
-  }
-
-  if (identity === "SELF_DECLARED") {
-    // Sole Proprietor OTP path — Phase 11 territory. Audit only here.
-    console.warn(
-      "[statusMapper] SELF_DECLARED brand status received — Phase 11 OTP flow, ignoring"
-    );
-    return { dbStatus: null, isTerminal: false };
-  }
-
-  if (identity === null && status === "OK") {
-    // Heartbeat / metadata sync without status transition.
-    return { dbStatus: null, isTerminal: false };
-  }
-
-  console.warn(
-    `[statusMapper] unknown brand status: identityStatus=${identity} status=${status}`
-  );
-  return { dbStatus: null, isTerminal: false };
+function enumText(value: string | null): string {
+  if (value === null) return "none";
+  return value.replace(/[^A-Z0-9_]/g, "_").slice(0, 60);
 }
 
 // Campaign mapping. Telnyx enums (verified against

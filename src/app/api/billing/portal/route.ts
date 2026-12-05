@@ -1,3 +1,4 @@
+import { withErrorReporting } from "@/lib/monitoring/withErrorReporting";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createBillingPortalSession } from "@/lib/stripe/checkout";
@@ -15,19 +16,28 @@ type PortalBusinessRow = {
   billing_mode: BillingMode;
 };
 
-export async function POST(request: NextRequest) {
+async function handlePost(request: NextRequest) {
   const workspace = await requireWorkspaceRouteAccess();
   if (!workspace.ok) return workspace.response;
 
   try {
     const supabase = await createClient();
 
-    const { data: business } = await supabase
+    const { data: business, error: businessError } = await supabase
       .from("businesses")
       .select("id, partner_id, billing_mode")
       .eq("id", workspace.access.business.id)
       .eq("owner_id", workspace.access.user.id)
-      .single<PortalBusinessRow>();
+      .maybeSingle<PortalBusinessRow>();
+
+    // A failed lookup is not the same as "no such business". Say so, so the
+    // customer is asked to try again instead of being told they have no account.
+    if (businessError) {
+      console.error("[billing:portal] Business lookup failed", {
+        code: businessError.code ?? null,
+      });
+      return billingUnavailableResponse();
+    }
 
     if (!business) {
       return NextResponse.json(
@@ -47,11 +57,20 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { data: subscription } = await supabase
+    const { data: subscription, error: subscriptionError } = await supabase
       .from("subscriptions")
       .select("stripe_customer_id")
       .eq("business_id", business.id)
-      .single();
+      .maybeSingle<{ stripe_customer_id: string | null }>();
+
+    // Same here: a database problem must not be reported as "you have no
+    // subscription" to a paying customer.
+    if (subscriptionError) {
+      console.error("[billing:portal] Subscription lookup failed", {
+        code: subscriptionError.code ?? null,
+      });
+      return billingUnavailableResponse();
+    }
 
     if (!subscription?.stripe_customer_id) {
       return NextResponse.json(
@@ -75,3 +94,18 @@ export async function POST(request: NextRequest) {
     );
   }
 }
+
+function billingUnavailableResponse() {
+  return NextResponse.json(
+    {
+      error: "billing_unavailable",
+      message: "We couldn't open billing right now. Please try again in a moment.",
+      retryable: true,
+    },
+    { status: 503, headers: { "Retry-After": "5" } },
+  );
+}
+
+// Staff are emailed when this route crashes or keeps answering with a server
+// error (rate-limited; see src/lib/monitoring).
+export const POST = withErrorReporting("billing/portal", handlePost);

@@ -21,6 +21,10 @@ import {
   isEditablePrimaryGoal,
   normalizeHttpsGoalUrl,
 } from '@/lib/goals/primaryGoal';
+import {
+  isSignupLinkTooLong,
+  signupLinkTooLongMessage,
+} from '@/lib/messaging/registration/signupLinkLimit';
 
 const aiPersonalitySchema = z
   .object({
@@ -52,9 +56,24 @@ const aiPersonalitySchema = z
 
 export type AIPersonalityData = z.infer<typeof aiPersonalitySchema>;
 
+/** The website link cannot be filed with carriers next to this business name. */
+export class GoalLinkTooLongError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GoalLinkTooLongError';
+  }
+}
+
 type SaveAIPersonalitySettingsArgs = {
   supabase: ReturnType<typeof createClient>;
   businessId: string;
+  /** The saved business name; it shares the carrier sample with the link. */
+  businessName?: string | null;
+  /**
+   * Whether the carrier link limit applies (`signupLinkLimitApplies`). False
+   * for a Chat Only signup, which files no carrier campaign.
+   */
+  linkLimitApplies?: boolean;
   data: AIPersonalityData;
   onNext: (data: AIPersonalityData) => void | Promise<void>;
   now?: () => string;
@@ -64,6 +83,8 @@ type SaveAIPersonalitySettingsArgs = {
 export async function saveAIPersonalitySettings({
   supabase,
   businessId,
+  businessName,
+  linkLimitApplies = true,
   data,
   onNext,
   now = () => new Date().toISOString(),
@@ -72,6 +93,15 @@ export async function saveAIPersonalitySettings({
   const primaryGoalUpdate = buildPrimaryGoalUpdate(data);
   if (!primaryGoalUpdate) {
     throw new Error('invalid_primary_goal');
+  }
+  // Checked before anything is written: a link that is too long to file with
+  // carriers would otherwise only fail after payment and brand approval.
+  if (
+    linkLimitApplies &&
+    primaryGoalUpdate.primary_goal === 'signup' &&
+    isSignupLinkTooLong(businessName, primaryGoalUpdate.goal_url)
+  ) {
+    throw new GoalLinkTooLongError(signupLinkTooLongMessage(businessName));
   }
 
   if (data.primary_goal === 'book' && data.booking_enabled) {
@@ -130,6 +160,11 @@ interface AIPersonalityFormProps {
   onNext: (data: AIPersonalityData) => void | Promise<void>;
   onBack: () => void;
   showSmsResponseDelay?: boolean;
+  /**
+   * Whether the carrier link limit applies to this signup. Pass the result of
+   * `signupLinkLimitApplies`; a Chat Only signup is not limited.
+   */
+  linkLimitApplies?: boolean;
   nextOnboardingStep?: OnboardingStep;
 }
 
@@ -154,6 +189,7 @@ export default function AIPersonalityForm({
   onNext,
   onBack,
   showSmsResponseDelay = true,
+  linkLimitApplies = true,
   nextOnboardingStep = 'legal_verification',
 }: AIPersonalityFormProps) {
   const [saving, setSaving] = useState(false);
@@ -206,6 +242,10 @@ export default function AIPersonalityForm({
     primary_goal: primaryGoal,
     goal_url: goalUrl,
   });
+  const goalLinkTooLong =
+    linkLimitApplies &&
+    primaryGoal === 'signup' &&
+    isSignupLinkTooLong(businessName, goalUrl);
 
   const onSubmit = async (data: AIPersonalityData) => {
     setSaving(true);
@@ -214,12 +254,18 @@ export default function AIPersonalityForm({
       await saveAIPersonalitySettings({
         supabase: createClient(),
         businessId,
+        businessName,
+        linkLimitApplies,
         data,
         onNext,
         nextOnboardingStep,
       });
-    } catch {
-      setSubmitError('Could not save your AI settings. Please try again.');
+    } catch (error) {
+      setSubmitError(
+        error instanceof GoalLinkTooLongError
+          ? error.message
+          : 'Could not save your AI settings. Please try again.'
+      );
     } finally {
       setSaving(false);
     }
@@ -250,6 +296,11 @@ export default function AIPersonalityForm({
         }
         disabled={saving}
       />
+      {goalLinkTooLong && (
+        <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+          {signupLinkTooLongMessage(businessName)}
+        </p>
+      )}
 
       <h2 className="text-xl font-semibold text-stone-900 dark:text-[#f5f5f5]">Customize your AI assistant</h2>
 
@@ -430,7 +481,7 @@ export default function AIPersonalityForm({
         </button>
         <button
           type="submit"
-          disabled={saving || !goalUpdate || (primaryGoal === 'book' && bookingEnabled && (bookingRevision === undefined || !bookingOfferingSchema.safeParse(bookingDetails).success))}
+          disabled={saving || !goalUpdate || goalLinkTooLong || (primaryGoal === 'book' && bookingEnabled && (bookingRevision === undefined || !bookingOfferingSchema.safeParse(bookingDetails).success))}
           className={primaryCtaInlineClass}
         >
           {saving ? (

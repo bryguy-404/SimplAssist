@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   syncStripeSubscription: vi.fn(),
   finalizePaidCheckout: vi.fn(),
   synchronizeReviewSmsCheckout: vi.fn(),
+  handleChargeDisputeCreated: vi.fn(),
 }));
 
 vi.mock("@/lib/stripe/client", () => ({
@@ -46,6 +47,9 @@ vi.mock("@/lib/billing/finalizePaidCheckout.server", () => ({
 }));
 vi.mock("@/lib/stripe/reviewSms.server", () => ({
   synchronizeReviewSmsCheckout: mocks.synchronizeReviewSmsCheckout,
+}));
+vi.mock("./chargeDispute", () => ({
+  handleChargeDisputeCreated: mocks.handleChargeDisputeCreated,
 }));
 
 import { POST as stripeWebhook } from "./route";
@@ -93,6 +97,7 @@ function request(withSignature = true) {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.synchronizeReviewSmsCheckout.mockReset().mockResolvedValue(true);
+  mocks.handleChargeDisputeCreated.mockReset().mockResolvedValue(undefined);
   vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_unit_only");
   vi.stubEnv("STRIPE_WEBHOOK_SECRET", "whsec_test_only");
   vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -1278,5 +1283,148 @@ describe("POST /api/stripe/webhook", () => {
     // the attempt holding the claim may record a failure.
     expect(mocks.is).toHaveBeenCalledWith("processed_at", null);
     expect(mocks.eq).toHaveBeenCalledWith("claim_token", CLAIM_TOKEN);
+  });
+
+  describe("charge disputes", () => {
+    const dispute = {
+      id: "dp_test_dispute",
+      object: "dispute",
+      amount: 6500,
+      currency: "usd",
+      charge: "ch_test_dispute",
+      reason: "fraudulent",
+    };
+
+    it("alerts staff about a new dispute, changes no billing state, and settles the event", async () => {
+      mocks.constructEvent.mockReturnValue({
+        ...event("charge.dispute.created", dispute, "evt_test_dispute"),
+        created: 1_796_000_000,
+      });
+
+      const response = await stripeWebhook(request());
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ received: true });
+      expect(mocks.claim).toHaveBeenCalledWith("claim_stripe_webhook_event", {
+        p_event_id: "evt_test_dispute",
+        p_event_type: "charge.dispute.created",
+      });
+      // The event's own timestamp goes along: it is what limits how long a
+      // failing alert keeps Stripe redelivering.
+      expect(mocks.handleChargeDisputeCreated).toHaveBeenCalledExactlyOnceWith(
+        dispute,
+        { created: 1_796_000_000 },
+      );
+      // Reporting only: no subscription sync, no business RPC, no suspension.
+      expect(mocks.syncStripeSubscription).not.toHaveBeenCalled();
+      expect(mocks.syncCheckoutSession).not.toHaveBeenCalled();
+      expect(mocks.finalizePaidCheckout).not.toHaveBeenCalled();
+      expect(mocks.rpc).not.toHaveBeenCalled();
+      expect(mocks.retrieve).not.toHaveBeenCalled();
+      expect(mocks.update).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ processed_at: expect.any(String) }),
+      );
+      expect(mocks.eq).toHaveBeenCalledWith("claim_token", CLAIM_TOKEN);
+    });
+
+    it("alerts once per dispute: a redelivered, already processed event does nothing", async () => {
+      mocks.constructEvent.mockReturnValue(
+        event("charge.dispute.created", dispute, "evt_test_dispute"),
+      );
+      mocks.claim
+        .mockResolvedValueOnce(claimResult("claimed"))
+        .mockResolvedValueOnce(claimResult("completed"));
+
+      await stripeWebhook(request());
+      const redelivered = await stripeWebhook(request());
+
+      expect(redelivered.status).toBe(200);
+      await expect(redelivered.json()).resolves.toEqual({
+        received: true,
+        duplicate: true,
+      });
+      expect(mocks.handleChargeDisputeCreated).toHaveBeenCalledOnce();
+    });
+
+    it("does not alert while another delivery of the same event is still being handled", async () => {
+      mocks.constructEvent.mockReturnValue(
+        event("charge.dispute.created", dispute, "evt_test_dispute"),
+      );
+      mocks.claim.mockResolvedValue(claimResult("in_progress"));
+
+      const response = await stripeWebhook(request());
+
+      expect(response.status).toBe(503);
+      expect(mocks.handleChargeDisputeCreated).not.toHaveBeenCalled();
+    });
+
+    it("keeps the event retryable when the alert cannot be sent, then succeeds on redelivery", async () => {
+      mocks.constructEvent.mockReturnValue(
+        event("charge.dispute.created", dispute, "evt_test_dispute"),
+      );
+      mocks.handleChargeDisputeCreated
+        .mockRejectedValueOnce(
+          new Error("Staff alert for dispute dp_test_dispute could not be sent"),
+        )
+        .mockResolvedValueOnce(undefined);
+
+      const failed = await stripeWebhook(request());
+
+      expect(failed.status).toBe(500);
+      expect(mocks.update).toHaveBeenCalledWith({
+        processing_error: expect.stringContaining("could not be sent"),
+      });
+      expect(mocks.update).not.toHaveBeenCalledWith(
+        expect.objectContaining({ processed_at: expect.any(String) }),
+      );
+
+      mocks.claim.mockResolvedValue(claimResult("claimed", CLAIM_TOKEN, true));
+      const retried = await stripeWebhook(request());
+
+      expect(retried.status).toBe(200);
+      expect(mocks.handleChargeDisputeCreated).toHaveBeenCalledTimes(2);
+      expect(mocks.update).toHaveBeenCalledWith(
+        expect.objectContaining({ processed_at: expect.any(String) }),
+      );
+    });
+
+    it("acknowledges the event once the handler stops asking for redelivery", async () => {
+      // The handler resolves (instead of throwing) when its retry limit is
+      // up; the route must then settle the event like any success.
+      mocks.constructEvent.mockReturnValue(
+        event("charge.dispute.created", dispute, "evt_test_dispute"),
+      );
+      mocks.claim.mockResolvedValue(claimResult("claimed", CLAIM_TOKEN, true));
+      mocks.handleChargeDisputeCreated.mockResolvedValue(undefined);
+
+      const response = await stripeWebhook(request());
+
+      expect(response.status).toBe(200);
+      expect(mocks.update).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ processed_at: expect.any(String) }),
+      );
+    });
+
+    it.each([
+      "charge.dispute.updated",
+      "charge.dispute.closed",
+      "charge.refunded",
+    ] as const)(
+      "acknowledges %s without alerting or changing anything",
+      async (type) => {
+        mocks.constructEvent.mockReturnValue(event(type, dispute));
+
+        const response = await stripeWebhook(request());
+
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toEqual({ received: true });
+        expect(mocks.handleChargeDisputeCreated).not.toHaveBeenCalled();
+        expect(mocks.syncStripeSubscription).not.toHaveBeenCalled();
+        expect(mocks.rpc).not.toHaveBeenCalled();
+        expect(mocks.update).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ processed_at: expect.any(String) }),
+        );
+      },
+    );
   });
 });

@@ -45,6 +45,52 @@ describe("OnboardingPage Checkout return", () => {
     ).toEqual({
       kind: "retry_finalization",
       message: `${CHECKOUT_FINALIZE_ERROR} Billing synchronization is unavailable.`,
+      canRetry: true,
+    });
+  });
+
+  it("shows the finalize route's own retry message without claiming the payment succeeded", () => {
+    expect(
+      checkoutFinalizeFailureAction({
+        responseOk: false,
+        payloadError: "We couldn't confirm your payment yet. Please try again in a moment.",
+        payloadRetryable: true,
+        hasState: false,
+      }),
+    ).toEqual({
+      kind: "retry_finalization",
+      message: "We couldn't confirm your payment yet. Please try again in a moment.",
+      canRetry: true,
+    });
+  });
+
+  it("offers no retry when the server says trying again cannot help", () => {
+    expect(
+      checkoutFinalizeFailureAction({
+        responseOk: false,
+        payloadError: "We couldn't finish setting up your plan automatically.",
+        payloadRetryable: false,
+        hasState: false,
+      }),
+    ).toEqual({
+      kind: "retry_finalization",
+      message: "We couldn't finish setting up your plan automatically.",
+      canRetry: false,
+    });
+  });
+
+  it("ignores a retry flag that is not a plain yes or no", () => {
+    expect(
+      checkoutFinalizeFailureAction({
+        responseOk: false,
+        payloadError: "Something else.",
+        payloadRetryable: "false",
+        hasState: false,
+      }),
+    ).toEqual({
+      kind: "retry_finalization",
+      message: `${CHECKOUT_FINALIZE_ERROR} Something else.`,
+      canRetry: true,
     });
   });
 });

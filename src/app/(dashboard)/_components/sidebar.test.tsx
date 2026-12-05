@@ -93,6 +93,7 @@ function renderSidebar(props?: {
   primaryGoal?: PrimaryGoal | null;
   canUseCalendar?: boolean;
   canUseWidget?: boolean;
+  canUseVoicemails?: boolean;
   isPartnerManagedBilling?: boolean;
   requestBrand?: RequestBrand;
 }) {
@@ -231,6 +232,26 @@ describe("Sidebar navigation", () => {
       expect(knowledgeGapsIndex).toBeGreaterThan(conversationsIndex);
       expect(contactsIndex).toBeGreaterThan(knowledgeGapsIndex);
       expect(nav).toContain(">Knowledge Gaps</span>");
+    }
+  });
+
+  it("shows Voicemails right after Conversations only for plans that take missed calls", () => {
+    const withVoicemails = renderedNavSections(
+      renderSidebar({ canUseVoicemails: true }),
+    );
+
+    expect(withVoicemails).toHaveLength(2);
+    for (const nav of withVoicemails) {
+      const hrefs = renderedNavHrefs(nav);
+      expect(hrefs.indexOf("/voicemails")).toBe(
+        hrefs.indexOf("/conversations") + 1,
+      );
+      expect(nav).toContain(">Voicemails</span>");
+    }
+
+    // Chat Only has no phone line, so the link is absent by default.
+    for (const nav of renderedNavSections(renderSidebar())) {
+      expect(renderedNavHrefs(nav)).not.toContain("/voicemails");
     }
   });
 

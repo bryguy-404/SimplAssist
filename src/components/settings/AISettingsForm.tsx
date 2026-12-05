@@ -42,6 +42,8 @@ interface AISettingsFormProps {
   businessName: string;
   calendarEmail?: string | null;
   calendarConnected?: boolean;
+  /** Google rejected the stored connection; it is on file but unusable. */
+  calendarNeedsReconnect?: boolean;
   businessId?: string;
   canCustomizeAi?: boolean;
   canUseCalendar?: boolean;
@@ -117,6 +119,7 @@ export default function AISettingsForm({
   businessName,
   calendarEmail = null,
   calendarConnected = calendarEmail !== null,
+  calendarNeedsReconnect = false,
   businessId,
   canCustomizeAi = true,
   canUseCalendar = true,
@@ -418,6 +421,7 @@ export default function AISettingsForm({
                   connectedEmail={calendarEmail ?? null}
                   isConnected={calendarConnected}
                   canConnect={canUseCalendar}
+                  needsReconnect={calendarNeedsReconnect}
                 />
               </div>
             )}
@@ -431,6 +435,7 @@ export default function AISettingsForm({
               connectedEmail={calendarEmail ?? null}
               isConnected={calendarConnected}
               canConnect={false}
+              needsReconnect={calendarNeedsReconnect}
             />
           </div>
         )}

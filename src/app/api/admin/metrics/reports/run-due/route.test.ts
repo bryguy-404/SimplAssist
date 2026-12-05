@@ -74,11 +74,35 @@ describe("POST /api/admin/metrics/reports/run-due", () => {
     ["wrong", "Bearer wrong-secret"],
     ["wrong scheme", "bearer metrics-cron-secret"],
     ["extra whitespace", "Bearer  metrics-cron-secret"],
+    ["same-length wrong", "Bearer metrics-cron-secreT"],
+    ["longer", "Bearer metrics-cron-secret-and-more"],
+    ["shorter", "Bearer metrics-cron-secre"],
+    ["bare secret", "metrics-cron-secret"],
   ])("rejects a %s authorization before runner work", async (_label, auth) => {
     const response = await POST(request(auth));
 
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toEqual({ error: "Unauthorized" });
+    expect(mocks.runDueMetricsReports).not.toHaveBeenCalled();
+  });
+
+  it("rejects a request with no authorization header at all", async () => {
+    const response = await POST(
+      new NextRequest("http://localhost/api/admin/metrics/reports/run-due", {
+        method: "POST",
+      }),
+    );
+
+    expect(response.status).toBe(401);
+    expect(mocks.runDueMetricsReports).not.toHaveBeenCalled();
+  });
+
+  it("does not let an empty bearer value match an unset secret", async () => {
+    vi.stubEnv("METRICS_REPORTS_CRON_SECRET", "");
+
+    const response = await POST(request("Bearer "));
+
+    expect(response.status).toBe(401);
     expect(mocks.runDueMetricsReports).not.toHaveBeenCalled();
   });
 

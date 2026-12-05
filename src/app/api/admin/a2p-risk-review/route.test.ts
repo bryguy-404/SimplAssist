@@ -13,10 +13,15 @@ vi.mock("@/lib/admin/auth", () => ({
   isCanonicalAdminHostname: mocks.isCanonicalAdminHostname,
 }));
 
-vi.mock("@/lib/admin/a2pRiskReview", () => ({
-  approveA2pRiskReview: mocks.approve,
-}));
+vi.mock("@/lib/admin/a2pRiskReview", () => {
+  class A2pRiskReviewAccountDeletedError extends Error {}
+  return {
+    approveA2pRiskReview: mocks.approve,
+    A2pRiskReviewAccountDeletedError,
+  };
+});
 
+import { A2pRiskReviewAccountDeletedError } from "@/lib/admin/a2pRiskReview";
 import { POST } from "./route";
 
 const BUSINESS_ID = "00000000-0000-4000-8000-000000000123";
@@ -48,6 +53,21 @@ afterEach(() => {
 });
 
 describe("POST /api/admin/a2p-risk-review", () => {
+  it("refuses a deleted account with a clear message instead of a server error", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.approve.mockRejectedValue(new A2pRiskReviewAccountDeletedError());
+
+    const response = await POST(
+      makeRequest(validBody, { authorization: `Bearer ${TOKEN}` })
+    );
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "This account was deleted and can no longer be reviewed",
+    });
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
   it("404s a token-authorized request on a noncanonical Host before approval", async () => {
     mocks.isCanonicalAdminHostname.mockReturnValue(false);
 

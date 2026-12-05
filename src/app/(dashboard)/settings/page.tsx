@@ -28,6 +28,7 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { BookOpen, ChevronRight } from 'lucide-react';
 import { isRicherWebsiteScanEnabledForBusiness } from '@/lib/website-scans/rollout.server';
+import { googleCalendarNeedsReconnect } from '@/lib/google/reconnectNotice.server';
 
 const cardTitle = 'text-lg font-semibold text-stone-900 dark:text-[#f5f5f5] mb-1';
 const cardIntro = 'text-sm text-stone-500 dark:text-[#bdbdbf] mb-4';
@@ -106,6 +107,15 @@ export default async function SettingsPage({ searchParams }: SettingsPageProps) 
   ]);
 
   if (!aiSettings) redirect('/onboarding');
+
+  // A connection Google has rejected is still on file while bookings are in
+  // progress. It must not be shown as "Connected".
+  const calendarNeedsReconnect = calendarToken
+    ? await googleCalendarNeedsReconnect(
+        business.id,
+        calendarToken.credential_version,
+      )
+    : false;
 
   const groups = [
     smsEnabled
@@ -218,6 +228,7 @@ export default async function SettingsPage({ searchParams }: SettingsPageProps) 
             businessName={business.name}
             calendarEmail={calendarToken?.google_email ?? null}
             calendarConnected={!!calendarToken}
+            calendarNeedsReconnect={calendarNeedsReconnect}
             businessId={business.id}
             canCustomizeAi={canCustomizeAi}
             canUseCalendar={canUseCalendar}

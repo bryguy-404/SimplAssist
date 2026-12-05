@@ -1,9 +1,10 @@
+import { withErrorReporting } from "@/lib/monitoring/withErrorReporting";
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { verifyResendWebhook } from "@/lib/reviews/domain";
 import { reviewRpc } from "@/lib/reviews/service.server";
 export const runtime = "nodejs";
-export async function POST(request: Request) {
+async function handlePost(request: Request) {
   const raw = await request.text();
   if (raw.length > 256000 || !verifyResendWebhook(raw, request.headers))
     return NextResponse.json({ error: "invalid_signature" }, { status: 401 });
@@ -55,3 +56,7 @@ export async function POST(request: Request) {
     );
   }
 }
+
+// Staff are emailed when this route crashes or keeps answering with a server
+// error (rate-limited; see src/lib/monitoring).
+export const POST = withErrorReporting("webhooks/reviews-email", handlePost);

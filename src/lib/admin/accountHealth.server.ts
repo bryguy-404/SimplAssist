@@ -27,6 +27,20 @@ import {
 
 export const ADMIN_BUSINESS_HEALTH_RPC = "list_admin_business_health_v2";
 
+// The most accounts the RPC returns (its own LIMIT; keep in step with
+// ADMIN_ACCOUNT_LIST_CAP in src/app/admin/page.tsx).
+export const ADMIN_ACCOUNT_HEALTH_LIST_CAP = 2000;
+// The Data API returns at most its own "max rows" per request (1000 by
+// default), whatever the RPC's LIMIT is. One request therefore cannot be
+// trusted to hold the whole list, so the list is read in pages until the
+// reported total is reached.
+const ADMIN_ACCOUNT_HEALTH_PAGE_SIZE = 1000;
+// Far more requests than any sane "max rows" setting needs for 2000 rows.
+// Past this the read fails instead of quietly showing a short list.
+const ADMIN_ACCOUNT_HEALTH_MAX_PAGES = 40;
+// PostgREST's "requested range not satisfiable": the offset is past the end.
+const RANGE_NOT_SATISFIABLE = "PGRST103";
+
 export type AdminLifecycleHealthFilter =
   | "live"
   | "onboarding"
@@ -365,7 +379,7 @@ type AdminBusinessHealthRpcRow = z.infer<typeof rpcRowSchema>;
 export async function loadAdminAccountHealthList(
   filters: AdminAccountHealthFilters = {},
 ): Promise<AdminAccountHealthRecord[]> {
-  const rows = await readHealthRows({
+  const rows = await readHealthListRows({
     p_business_id: null,
     p_lifecycle: filters.lifecycle ?? null,
     p_ownership: filters.ownership ?? null,
@@ -397,14 +411,18 @@ export async function loadAdminAccountHealth(
   return rows[0] ? normalizeRecord(rows[0]).health : null;
 }
 
-async function readHealthRows(args: {
+type AdminBusinessHealthRpcArgs = {
   p_business_id: string | null;
   p_lifecycle: AdminLifecycleHealthFilter | null;
   p_ownership: AdminOwnershipHealthFilter | null;
   p_partner: string | null;
   p_plan: SubscriptionPlan | null;
   p_query: string | null;
-}): Promise<AdminBusinessHealthRpcRow[]> {
+};
+
+async function readHealthRows(
+  args: AdminBusinessHealthRpcArgs,
+): Promise<AdminBusinessHealthRpcRow[]> {
   const { data, error } = await supabaseAdmin.rpc(
     ADMIN_BUSINESS_HEALTH_RPC,
     args,
@@ -416,7 +434,73 @@ async function readHealthRows(args: {
       error,
     );
   }
+  return parseHealthRows(data);
+}
 
+/**
+ * Reads the whole account list, however many rows the Data API is willing to
+ * return per request. Without this the list silently stopped at the API's
+ * row limit (1000 by default) even though the RPC allows 2000.
+ *
+ * The RPC orders by creation time then id, so pages line up; an account that
+ * signs up between two requests can repeat a row, which is dropped here.
+ */
+async function readHealthListRows(
+  args: AdminBusinessHealthRpcArgs,
+): Promise<AdminBusinessHealthRpcRow[]> {
+  const rows: AdminBusinessHealthRpcRow[] = [];
+  const seen = new Set<string>();
+  let offset = 0;
+
+  for (let page = 0; ; page++) {
+    if (page >= ADMIN_ACCOUNT_HEALTH_MAX_PAGES) {
+      throw new AdminAccountHealthReadError(
+        "inconsistent_response",
+        "Admin account health could not be read in full.",
+      );
+    }
+
+    const request = supabaseAdmin.rpc(ADMIN_BUSINESS_HEALTH_RPC, args, {
+      count: "exact",
+    });
+    const { data, error, count } =
+      page === 0
+        ? await request
+        : await request.range(
+            offset,
+            offset + ADMIN_ACCOUNT_HEALTH_PAGE_SIZE - 1,
+          );
+
+    if (error) {
+      // Only reachable when the total was not reported and the previous page
+      // happened to end exactly at the end of the list.
+      if (page > 0 && error.code === RANGE_NOT_SATISFIABLE) break;
+      throw new AdminAccountHealthReadError(
+        "query_failed",
+        "Could not load admin account health.",
+        error,
+      );
+    }
+
+    const pageRows = parseHealthRows(data);
+    if (pageRows.length === 0) break;
+    for (const row of pageRows) {
+      if (seen.has(row.business_id)) continue;
+      seen.add(row.business_id);
+      rows.push(row);
+    }
+    offset += pageRows.length;
+
+    if (offset >= ADMIN_ACCOUNT_HEALTH_LIST_CAP) break;
+    // With a reported total, stop as soon as it is reached. Without one,
+    // keep asking until a page comes back empty.
+    if (typeof count === "number" && offset >= count) break;
+  }
+
+  return rows.slice(0, ADMIN_ACCOUNT_HEALTH_LIST_CAP);
+}
+
+function parseHealthRows(data: unknown): AdminBusinessHealthRpcRow[] {
   const parsed = z.array(rpcRowSchema).safeParse(data);
   if (!parsed.success) {
     throw new AdminAccountHealthReadError(

@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 vi.mock("next/link", () => ({ default: ({ children, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => <a {...props}>{children}</a> }));
-import Wizard, { type ReviewUpgradeProviderState } from "./ReviewTextingUpgradeWizard";
+import Wizard, { ReviewUpgradeErrorNotice, reviewUpgradeErrorMessage, type ReviewUpgradeProviderState } from "./ReviewTextingUpgradeWizard";
 import type { TextingUpgradeState } from "@/lib/billing/textingUpgrade";
 const state = {
   sourceMode: "review_sms", upgrade: { id: "upgrade", state: "draft" }, message: null, paymentStatus: "not_started", quote: null,
@@ -53,6 +53,15 @@ describe("Review texting to Growth journey", () => {
     expect(html).toContain("$7.00 due now"); expect(html).toContain("Confirm upgrade and pay $7.00");
     expect(html).toContain("Your $35 package continues until the Growth payment succeeds");
     expect(html).not.toContain("one-time $25");
+  });
+  it("sends a discounted subscription to support and keeps other errors generic", () => {
+    const message = reviewUpgradeErrorMessage("texting_upgrade_discount_unsupported");
+    expect(message).toContain("has a discount"); expect(message).toContain("support@simplassist.com");
+    const html = renderToStaticMarkup(<ReviewUpgradeErrorNotice message={message} />);
+    expect(html).toContain('role="alert"'); expect(html).toContain('href="/support?category=billing"');
+    const other = reviewUpgradeErrorMessage("sensitive SQL error");
+    expect(other).not.toContain("SQL"); expect(other).toContain("Refresh the status");
+    expect(renderToStaticMarkup(<ReviewUpgradeErrorNotice message={other} />)).not.toContain('href="/support');
   });
   it("paid completion removes payment and abandonment controls", () => {
     const html = render({ ...state, paymentStatus: "paid", availableServicePlan: "sms_and_chat", eligible: true });

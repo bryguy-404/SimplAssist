@@ -95,11 +95,13 @@ describe("voice lines full staff alert", () => {
     expect(sentMessage().message.to).toEqual([SUPPORT_EMAIL.toLowerCase()]);
   });
 
-  it("skips quietly when the configured address list is empty", async () => {
+  it("falls back to the next address when a variable holds only separators or spaces", async () => {
+    // A mistyped variable must not silence the alert any more than an empty one.
     vi.stubEnv("A2P_REVIEW_EMAIL", " , ");
+    vi.stubEnv("SUPPORT_EMAIL", "  ");
 
-    await expect(sendVoiceLinesFullAlertEmail(INPUT)).resolves.toBe(false);
-    expect(mocks.sendBusinessEmail).not.toHaveBeenCalled();
+    await expect(sendVoiceLinesFullAlertEmail(INPUT)).resolves.toBe(true);
+    expect(sentMessage().message.to).toEqual([SUPPORT_EMAIL.toLowerCase()]);
   });
 
   it.each([

@@ -180,6 +180,17 @@ describe('Chat to texting payment',()=>{
   op.state='applied';u.paid_at=iso(now);u.activated_at=iso(now);u.state='activated';sub.items.data[0].price=price('full');sub.metadata.sms_billing_operation_id='later-sms-operation';
   const result=await synchronizeTextingUpgradeSubscription(sub);expect(result.owned).toBe(false);expect(result.paid).toBe(true);
  });
+ it('tells a discounted subscription to contact support, at quote and at confirm, and never charges it',async()=>{
+  sub.discounts=['di_gift'] as unknown as Stripe.Subscription['discounts'];
+  await expect(quoteTextingUpgrade(businessId,ownerId)).rejects.toMatchObject({code:'texting_upgrade_discount_unsupported',httpStatus:409});
+  await expect(confirmTextingUpgrade(businessId,ownerId,opId,op.source_fingerprint,false)).rejects.toMatchObject({code:'texting_upgrade_discount_unsupported',httpStatus:409});
+  expect(m.preview).not.toHaveBeenCalled();expect(m.update).not.toHaveBeenCalled();
+  expect(m.rpc.mock.calls.some(([name])=>name==='acquire_chat_texting_upgrade_quote'||name==='confirm_chat_texting_upgrade')).toBe(false);
+ });
+ it('keeps the refresh error when something other than the discount also changed',async()=>{
+  sub.discounts=['di_gift'] as unknown as Stripe.Subscription['discounts'];sub.cancel_at_period_end=true;
+  await expect(quoteTextingUpgrade(businessId,ownerId)).rejects.toMatchObject({code:'texting_upgrade_source_changed'});
+ });
 });
 
 

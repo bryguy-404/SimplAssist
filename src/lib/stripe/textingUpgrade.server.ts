@@ -12,6 +12,7 @@ import { assertApprovedChatOnlyStripePrice } from "./chatOnlyPrice";
 import { assertSmsPrice, invoiceSubscriptionId, operation, operationSchema, record, smsSubscriptionFingerprint, type SmsBillingOperation } from "./smsBilling.server";
 import { SETUP_FEE_CENTS, SUBSCRIPTION_PLANS, stripePriceIdForPlan, stripeSetupFeePriceId } from "./config";
 import { confirmReviewTextingConversion, quoteReviewTextingConversion, reconcileReviewTextingConversion, verifyReviewConversionInvoice } from "./reviewConversion.server";
+import { TEXTING_UPGRADE_DISCOUNT_CODE } from "./textingUpgradeDiscount";
 
 const id = (value: string | { id: string } | null | undefined) => typeof value === "string" ? value : value?.id ?? null;
 const iso = (value: number) => new Date(value * 1000).toISOString();
@@ -29,8 +30,11 @@ function assertSubscription(sub: Stripe.Subscription, upgrade: TextingUpgradeRec
     throw new TextingUpgradeError("texting_upgrade_subscription_unsupported");
 }
 function assertChangeable(sub: Stripe.Subscription) {
-  if (sub.status !== "active" || sub.cancel_at_period_end || sub.schedule || sub.pending_update || sub.collection_method !== "charge_automatically" || sub.discounts.length || sub.items.data[0].current_period_end <= Date.now() / 1000)
+  if (sub.status !== "active" || sub.cancel_at_period_end || sub.schedule || sub.pending_update || sub.collection_method !== "charge_automatically" || sub.items.data[0].current_period_end <= Date.now() / 1000)
     throw new TextingUpgradeError("texting_upgrade_source_changed");
+  // Still blocked, but with its own code: refreshing cannot remove a discount,
+  // so the owner is sent to support instead.
+  if (sub.discounts.length) throw new TextingUpgradeError(TEXTING_UPGRADE_DISCOUNT_CODE);
   assertApprovedChatOnlyStripePrice(sub.items.data[0].price, { requireActive: false, quantity: 1, subscriptionItemCount: 1 });
 }
 async function assertPrices(op: Pick<SmsBillingOperation, "target_plan" | "target_price_id" | "setup_fee_price_id">) {

@@ -1,3 +1,4 @@
+import { withErrorReporting } from "@/lib/monitoring/withErrorReporting";
 import { NextRequest, NextResponse } from "next/server";
 import type Stripe from "stripe";
 import { stripe } from "@/lib/stripe/client";
@@ -11,8 +12,9 @@ import {
   finalizePaidCheckout,
   type PaidCheckoutFinalizeResult,
 } from "@/lib/billing/finalizePaidCheckout.server";
+import { handleChargeDisputeCreated } from "./chargeDispute";
 
-export async function POST(request: NextRequest) {
+async function handlePost(request: NextRequest) {
   const body = await request.text();
   const signature = request.headers.get("stripe-signature");
 
@@ -237,6 +239,19 @@ async function processStripeEvent(
       return null;
     }
 
+    case "charge.dispute.created": {
+      // A chargeback. Staff are told; the account is left exactly as it is,
+      // because what to do with a disputing customer is a person's decision.
+      // A failed alert throws, so the event is retried rather than lost, but
+      // only for a limited time (see DISPUTE_ALERT_RETRY_WINDOW_MS): after
+      // that it is acknowledged so one unsendable email can never get this
+      // endpoint switched off.
+      await handleChargeDisputeCreated(event.data.object as Stripe.Dispute, {
+        created: event.created,
+      });
+      return null;
+    }
+
     default:
       return null;
   }
@@ -371,3 +386,7 @@ function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);
 }
+
+// Staff are emailed when this route crashes or keeps answering with a server
+// error (rate-limited; see src/lib/monitoring).
+export const POST = withErrorReporting("stripe/webhook", handlePost);

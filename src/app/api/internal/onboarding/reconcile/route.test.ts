@@ -4,6 +4,8 @@ vi.mock("@/lib/feedback/delivery.server", () => ({ deliverFeedbackEmail: vi.fn()
 const reconcile = vi.hoisted(() => vi.fn());
 const alerts = vi.hoisted(() => vi.fn());
 const campaigns = vi.hoisted(() => vi.fn());
+const numberRelease = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/messaging/release/worker.server", () => ({ runTelnyxReleaseTick: numberRelease }));
 vi.mock("@/lib/onboarding/continueRegistration.server", () => ({ reconcilePendingBrandRegistrations: reconcile }));
 vi.mock("@/lib/account-alerts/runner.server", () => ({ runAccountSignupAlerts: alerts }));
 vi.mock("@/lib/messaging/registration/campaignStatusReconciler", () => ({ reconcilePendingCampaignStatuses: campaigns }));
@@ -24,6 +26,53 @@ describe("registration reconciliation authentication", () => {
     }));
     expect(response.status).toBe(404); expect(reconcile).not.toHaveBeenCalled();
     expect(alerts).not.toHaveBeenCalled(); expect(campaigns).not.toHaveBeenCalled();
+  });
+  it("runs the number-release tick on every authorized sweep, and a failing tick never changes the answer", async () => {
+    vi.stubEnv("VOICE_INTERNAL_TOKEN", "x".repeat(32));
+    reconcile.mockResolvedValue({ checked: 0, failed: 0 });
+    alerts.mockResolvedValue({ enabled: false, retry: 0, needsReview: 0 });
+    numberRelease.mockRejectedValue(new Error("release run failed"));
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const response = await authorizedSweep();
+    expect(numberRelease).toHaveBeenCalledOnce();
+    expect(response.status).toBe(200);
+    expect(warned).toHaveBeenCalledWith("[telnyx-release] background run needs retry");
+    warned.mockRestore();
+  });
+  it("answers without a slow number-release run and does not start a second copy", async () => {
+    vi.stubEnv("VOICE_INTERNAL_TOKEN", "x".repeat(32));
+    vi.useFakeTimers();
+    try {
+      reconcile.mockResolvedValue({ checked: 0, failed: 0 });
+      alerts.mockResolvedValue({ enabled: false, retry: 0, needsReview: 0 });
+      let finish: () => void = () => {};
+      numberRelease.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+      const first = authorizedSweep();
+      let answered = false;
+      void first.then(() => { answered = true; });
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(answered).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect((await first).status).toBe(200);
+      // The first run is still going: the next sweep must not start another.
+      const second = authorizedSweep();
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect((await second).status).toBe(200);
+      expect(numberRelease).toHaveBeenCalledOnce();
+      // Once it finishes, a later sweep starts a fresh run.
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      numberRelease.mockResolvedValue(undefined);
+      expect((await authorizedSweep()).status).toBe(200);
+      expect(numberRelease).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("does not run the number-release tick for an unauthorized request", async () => {
+    vi.stubEnv("VOICE_INTERNAL_TOKEN", "x".repeat(32));
+    const response = await POST(new NextRequest("https://app.example/api/internal/onboarding/reconcile", { method: "POST" }));
+    expect(response.status).toBe(404); expect(numberRelease).not.toHaveBeenCalled();
   });
   it("runs an authorized sweep and reports partial failure for retry", async () => {
     vi.stubEnv("VOICE_INTERNAL_TOKEN", "x".repeat(32));

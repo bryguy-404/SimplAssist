@@ -22,6 +22,7 @@ import {
   getDashboardPageEntitlements,
 } from '@/lib/dashboard/context';
 import { requireWorkspacePageAccess } from '@/lib/customer/workspaceRouteResponse.server';
+import { googleCalendarNeedsReconnect } from '@/lib/google/reconnectNotice.server';
 
 export default async function DashboardPage() {
   await requireWorkspacePageAccess();
@@ -77,7 +78,7 @@ export default async function DashboardPage() {
             .single()
         : Promise.resolve({ data: null }),
       supabase.from('ai_settings').select('booking_enabled, booking_mode, guardrails').eq('business_id', business.id).single(),
-      supabase.from('google_calendar_tokens').select('id').eq('business_id', business.id).single(),
+      supabase.from('google_calendar_tokens').select('id, credential_version').eq('business_id', business.id).single(),
       supabase.from('widget_configs').select('is_active').eq('business_id', business.id).maybeSingle(),
     ]),
     smsEnabled
@@ -131,6 +132,16 @@ export default async function DashboardPage() {
   const firstName = getFirstNameFromAuthMetadata(user);
   const welcomeLine = firstName ? `Welcome ${firstName}!` : 'Welcome back!';
   const canUseCalendar = canUseFeature(entitlements, 'calendar');
+  // A connection Google has rejected can still be on file. It is not a working
+  // connection, so the dashboard says so instead of staying quiet (same check
+  // Settings uses).
+  const calendarNeedsReconnect =
+    !signupMode && canUseCalendar && calendarToken
+      ? await googleCalendarNeedsReconnect(
+          business.id,
+          calendarToken.credential_version,
+        )
+      : false;
   const fullSuiteAvailable = isPlanAvailable('full');
   const activePhoneNumber = smsReadiness.phoneNumber || phoneNumberRow?.phone_number || null;
   const showCallForwardingNudge = shouldShowCallForwardingNudge({
@@ -201,6 +212,31 @@ export default async function DashboardPage() {
               className="px-4 py-2 text-sm font-medium rounded-full bg-[var(--brand-primary)] text-white hover:bg-[var(--brand-primary-hover)] active:bg-[var(--brand-primary-active)] dark:bg-[var(--brand-primary-dark)] dark:text-[#16100b] dark:hover:bg-[var(--brand-primary-hover-dark)] transition-colors whitespace-nowrap"
             >
               Connect Now
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {/* Stored connection that Google has rejected */}
+      {calendarNeedsReconnect && (
+        <div className={`p-4 ${card} border-amber-200 dark:border-amber-500/30`}>
+          <div className="flex items-center gap-3">
+            <div className="w-2.5 h-2.5 rounded-full bg-amber-400 flex-shrink-0" />
+            <div className="flex-1">
+              <p className="text-sm font-medium text-stone-900 dark:text-[#f5f5f5]">
+                Google Calendar needs reconnecting
+              </p>
+              <p className="text-xs text-stone-500 dark:text-[#bdbdbf] mt-0.5">
+                {aiSettings?.booking_enabled && aiSettings.booking_mode === 'schedule_direct'
+                  ? "Google stopped accepting this connection, so your assistant can't book appointments right now. It is saving appointment requests for you to review until you reconnect."
+                  : "Google stopped accepting this connection, so your assistant can't check your availability or book on your calendar right now."}
+              </p>
+            </div>
+            <Link
+              href="/settings"
+              className="px-4 py-2 text-sm font-medium rounded-full bg-[var(--brand-primary)] text-white hover:bg-[var(--brand-primary-hover)] active:bg-[var(--brand-primary-active)] dark:bg-[var(--brand-primary-dark)] dark:text-[#16100b] dark:hover:bg-[var(--brand-primary-hover-dark)] transition-colors whitespace-nowrap"
+            >
+              Reconnect
             </Link>
           </div>
         </div>

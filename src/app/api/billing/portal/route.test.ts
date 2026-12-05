@@ -46,7 +46,7 @@ function queueResults(...results: unknown[]) {
       error: { message: "Unexpected database query" },
     };
     const chain: Record<string, ReturnType<typeof vi.fn>> = {};
-    for (const method of ["select", "eq", "single"]) {
+    for (const method of ["select", "eq", "maybeSingle"]) {
       chain[method] = vi.fn(() => chain);
     }
     const promise = Promise.resolve(result);
@@ -170,6 +170,60 @@ describe("POST /api/billing/portal redirect URL", () => {
     expect(await response.json()).toEqual({
       url: "https://billing.stripe.test/session",
     });
+  });
+
+  it("asks the customer to retry when the business lookup fails, instead of saying there is no account", async () => {
+    queueResults({ data: null, error: { code: "57014", message: "timeout" } });
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("5");
+    expect(await response.json()).toEqual({
+      error: "billing_unavailable",
+      message: "We couldn't open billing right now. Please try again in a moment.",
+      retryable: true,
+    });
+    expect(mocks.from).toHaveBeenCalledTimes(1);
+    expect(mocks.createBillingPortalSession).not.toHaveBeenCalled();
+  });
+
+  it("asks the customer to retry when the subscription lookup fails, instead of saying there is no subscription", async () => {
+    queueResults(
+      { data: BUSINESS, error: null },
+      { data: null, error: { code: "57014", message: "timeout" } }
+    );
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      error: "billing_unavailable",
+      retryable: true,
+    });
+    expect(mocks.createBillingPortalSession).not.toHaveBeenCalled();
+  });
+
+  it("still reports a missing business and a missing subscription as such", async () => {
+    queueResults({ data: null, error: null });
+    const noBusiness = await POST(request());
+    expect(noBusiness.status).toBe(404);
+    expect(await noBusiness.json()).toEqual({ error: "Business not found" });
+
+    queueResults({ data: BUSINESS, error: null }, { data: null, error: null });
+    const noSubscription = await POST(request());
+    expect(noSubscription.status).toBe(400);
+    expect(await noSubscription.json()).toEqual({
+      error: "No active subscription found",
+    });
+
+    queueResults(
+      { data: BUSINESS, error: null },
+      { data: { stripe_customer_id: null }, error: null }
+    );
+    const noCustomer = await POST(request());
+    expect(noCustomer.status).toBe(400);
+    expect(mocks.createBillingPortalSession).not.toHaveBeenCalled();
   });
 
   it("fails before creating a portal session when production has no public URL", async () => {

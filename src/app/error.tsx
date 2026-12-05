@@ -2,13 +2,21 @@
 
 import { AlertTriangle } from "lucide-react";
 import Link from "next/link";
+import { useEffect } from "react";
+
+import { reportErrorScreen } from "@/lib/monitoring/reportErrorScreen";
 
 export default function Error({
+  error,
   reset,
 }: {
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  useEffect(() => {
+    reportErrorScreen(error.digest);
+  }, [error.digest]);
+
   return (
     <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
       <div className="text-center max-w-md">

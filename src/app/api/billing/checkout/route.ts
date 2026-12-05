@@ -1,3 +1,4 @@
+import { withErrorReporting } from "@/lib/monitoring/withErrorReporting";
 import { requireServiceAgreement, ServiceAgreementError } from "@/lib/agreements/service.server";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
@@ -89,7 +90,7 @@ type CheckoutSubscriptionRow = {
   stripe_subscription_id: string | null;
 };
 
-export async function POST(request: NextRequest) {
+async function handlePost(request: NextRequest) {
   const workspace = await requireWorkspaceRouteAccess();
   if (!workspace.ok) return workspace.response;
 
@@ -852,3 +853,7 @@ function onboardingSelectionMatches(
   }
   return business.onboarding_selected_plan === selectedPlan;
 }
+
+// Staff are emailed when this route crashes or keeps answering with a server
+// error (rate-limited; see src/lib/monitoring).
+export const POST = withErrorReporting("billing/checkout", handlePost);

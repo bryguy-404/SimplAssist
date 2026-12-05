@@ -10,6 +10,7 @@ import { assertSmsPrice, invoiceSubscriptionId, operation, operationSchema, reco
 import { normalizeStripeSubscriptionStatus } from "./subscriptionStatus";
 import { TextingUpgradeError, type TextingUpgradeRecord } from "@/lib/billing/textingUpgrade";
 import { textingUpgradeRpc } from "@/lib/billing/textingUpgradeStore.server";
+import { TEXTING_UPGRADE_DISCOUNT_CODE } from "./textingUpgradeDiscount";
 
 const id = (value: string | { id: string } | null | undefined) => typeof value === "string" ? value : value?.id ?? null;
 const iso = (value: number) => new Date(value * 1000).toISOString();
@@ -36,9 +37,13 @@ function sourceItems(sub: Stripe.Subscription, u: TextingUpgradeRecord) {
 }
 function assertChangeable(sub: Stripe.Subscription, u: TextingUpgradeRecord) {
   const result = sourceItems(sub, u);
-  if (sub.status !== "active" || sub.cancel_at_period_end || sub.schedule || sub.pending_update || sub.collection_method !== "charge_automatically" || sub.discounts.length ||
-    result.base.discounts?.length || result.reviewSms.discounts?.length || result.base.current_period_end <= Date.now() / 1000)
+  if (sub.status !== "active" || sub.cancel_at_period_end || sub.schedule || sub.pending_update || sub.collection_method !== "charge_automatically" ||
+    result.base.current_period_end <= Date.now() / 1000)
     throw new TextingUpgradeError("texting_upgrade_source_changed");
+  // Still blocked, but with its own code: refreshing cannot remove a discount,
+  // so the owner is sent to support instead.
+  if (sub.discounts.length || result.base.discounts?.length || result.reviewSms.discounts?.length)
+    throw new TextingUpgradeError(TEXTING_UPGRADE_DISCOUNT_CODE);
   return result;
 }
 async function requirePaidSource(sub: Stripe.Subscription, u: TextingUpgradeRecord) {

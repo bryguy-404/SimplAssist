@@ -1,47 +1,22 @@
+import { withErrorReporting } from "@/lib/monitoring/withErrorReporting";
 import {
-  sendTenantSms,
   processTenantSmsInbound,
   reconcileTenantSmsReceipt,
   type TenantSmsReceipt,
 } from "@/lib/messaging/tenantSmsSend.server";
-import { isBookingConfirmationEnabled } from "@/lib/booking/draft";
-import {
-  claimBookingSummarySend,
-  recordBookingSummaryAcceptance,
-  markBookingSummaryUncertain,
-  finalizeBookingSummarySend,
-} from "@/lib/booking/summarySend.server";
 import { createHash } from "node:crypto";
 import { isReviewTextingHandoffPaused } from "@/lib/billing/reviewTextingHandoff.server";
 import { NextRequest, NextResponse } from "next/server";
 import { telnyx } from "@/lib/messaging/client";
-import { getOutboundSendContext } from "@/lib/messaging/lookup";
-import {
-  insertPausedSystemMessageIfNeeded,
-  type PausedReason,
-} from "@/lib/messaging/pausedNotice";
-import {
-  isOutboundSmsOperationalBlockReason,
-  resolveOutboundSmsOperationalAccess,
-  type OutboundSmsPurpose,
-} from "@/lib/messaging/outboundSmsOperational.server";
 import {
   claimMessagingWebhookEvent,
   completeMessagingWebhookEvent,
   releaseMessagingWebhookClaim,
 } from "@/lib/messaging/idempotency";
 import { supabaseAdmin } from "@/lib/supabase/admin";
-import {
-  AIProcessingBlockedError,
-  processIncomingMessageDetailed,
-} from "@/lib/ai/engine";
-import { finalizeGoalLinkEvent } from "@/lib/ai/goalEvents";
-import { recordKnowledgeGap } from "@/lib/ai/knowledgeGaps";
 import { findOrCreateContact } from "@/lib/ai/contacts";
 import {
   addInboundMessageOnce,
-  addMessage,
-  getConversationAiState,
   getOrCreateConversation,
   isAiHandlingActive,
 } from "@/lib/ai/conversations";
@@ -49,19 +24,19 @@ import {
   canUseFeature,
   resolveBusinessEntitlements,
 } from "@/lib/billing/entitlements";
-import type { Contact, Conversation, SmsBlockReason } from "@/types/database";
-import {
-  preflightOutboundSms,
-  recordInboundMessagingUsage,
-  recordOutboundSmsUsage,
-  type UsageBlockReason,
-} from "@/lib/billing/usage";
-import { buildAiConversationSourceKey } from "@/lib/metrics/sourceKeys.server";
-import { recordBusinessMetricEventBestEffort } from "@/lib/metrics/recording.server";
+import { recordInboundMessagingUsage } from "@/lib/billing/usage";
 import { processReviewTextConsent } from "@/lib/reviews/consent.server";
-
-const MMS_FALLBACK_MESSAGE =
-  "I can't process images yet — please describe what you need in text and I'll help.";
+import { enqueueAiReplyJob } from "@/lib/messaging/aiReplyJobs.server";
+import {
+  canSendOutboundSmsOperationally,
+  shouldAppendAiOptOut,
+  type AutomatedReplyPurpose,
+  type PersistedInboundContext,
+} from "@/lib/messaging/aiReplyJobsReply.server";
+import {
+  dispatchAutomatedReply,
+  requestAiReplySweep,
+} from "@/lib/messaging/aiReplyJobsRunner.server";
 
 // A photo sent with no caption arrives with empty text. Saving it blank hides
 // the message from the owner's inbox and, worse, makes the model provider
@@ -82,24 +57,12 @@ interface TelnyxMessagePayload {
   messaging_profile_id?: string;
 }
 
-interface PersistedInboundContext {
-  businessId: string;
-  from: string;
-  to: string;
-  text: string;
-  mediaCount: number;
-  appendAiOptOut: boolean;
-  sourceMessageId: string;
-  contact: Contact;
-  conversation: Conversation;
-}
-
 // Telnyx posts all messaging event types to this endpoint. For an inbound
 // message we synchronously establish entitlement state and durably persist the
 // usage + transcript before acknowledging. Known plan/manual denials are
 // successful no-op automation decisions (200); indeterminate DB/persistence
 // failures release the claim and return 500 so Telnyx can redeliver the lead.
-export async function POST(request: NextRequest) {
+async function handlePost(request: NextRequest) {
   const rawBody = await request.text();
   const headers: Record<string, string> = {};
   request.headers.forEach((value, key) => {
@@ -130,6 +93,10 @@ export async function POST(request: NextRequest) {
   console.log(
     `[messaging:webhook] event_type=${eventType} event_id=${providerEventId}`,
   );
+
+  // Safety net for the scheduled sweep: any verified messaging traffic also
+  // nudges interrupted AI replies along. Throttled, and never waited on.
+  requestAiReplySweep();
 
   if (eventType === "message.sent" || eventType === "message.finalized") {
     try {
@@ -310,10 +277,8 @@ export async function POST(request: NextRequest) {
       return new NextResponse("OK", { status: 200 });
     }
 
-    const automatedReplyPurpose: Extract<
-      OutboundSmsPurpose,
-      "ai_reply" | "mms_fallback"
-    > = mediaCount > 0 && text.trim().length < 5 ? "mms_fallback" : "ai_reply";
+    const automatedReplyPurpose: AutomatedReplyPurpose =
+      mediaCount > 0 && text.trim().length < 5 ? "mms_fallback" : "ai_reply";
     if (
       !(await canSendOutboundSmsOperationally(
         { businessId, conversation },
@@ -359,19 +324,36 @@ export async function POST(request: NextRequest) {
       conversation,
     };
 
+    // Write down that this text is owed a reply BEFORE acknowledging it. The
+    // reply itself runs after the acknowledgement, in the background; if a
+    // restart, crash or error cuts it off, the sweeper finds this record and
+    // finishes the reply (see aiReplyJobsRunner.server.ts).
+    let replyJobId: string | null = null;
+    try {
+      replyJobId = await enqueueAiReplyJob({
+        sourceMessageId: inboundMessage.id,
+        businessId,
+        conversationId: conversation.id,
+        purpose: automatedReplyPurpose,
+        businessNumber: to,
+      });
+    } catch (error) {
+      // Failing to write the record must not cost the customer their reply.
+      // Answer exactly as before; only the safety net is missing for this
+      // one text.
+      console.error(
+        "[messaging:webhook] Could not record the reply job; replying without the safety net:",
+        error,
+      );
+    }
+
     // The durable inbound work is complete. Mark the claim finished before
-    // launching any best-effort automated reply so a claim database failure
-    // can never coexist with an outbound AI message.
+    // launching the automated reply. Should this fail, the provider is asked
+    // to redeliver and the reply job above is still answered exactly once:
+    // a job has a single owner, and the send key allows a single text.
     await completeMessagingWebhookEvent(eventKey, ownedClaimToken);
 
-    if (mediaCount > 0 && text.trim().length < 5) {
-      dispatchInBackground(
-        sendFallbackReply(context),
-        "MMS fallback processing",
-      );
-    } else {
-      dispatchInBackground(processAndReply(context), "AI reply processing");
-    }
+    dispatchAutomatedReply(context, automatedReplyPurpose, replyJobId);
 
     return new NextResponse("OK", { status: 200 });
   } catch (error) {
@@ -391,453 +373,12 @@ export async function POST(request: NextRequest) {
   }
 }
 
-async function sendFallbackReply(
-  context: PersistedInboundContext,
-): Promise<void> {
-  if (!(await canStillSendAutomatedReply(context, "mms_fallback"))) return;
-
-  const fallbackReply = context.appendAiOptOut
-    ? `${MMS_FALLBACK_MESSAGE}\n\nReply STOP to opt out.`
-    : MMS_FALLBACK_MESSAGE;
-
-  const sendContext = await getOutboundSendContext(context.to);
-  assertSendContextBusiness(sendContext.businessId, context.businessId);
-
-  if (!sendContext.smsReady) {
-    console.warn(
-      `[messaging:webhook] MMS fallback blocked: reason=${sendContext.blockReason} campaign_status=${sendContext.campaignStatus} assignment_status=${sendContext.assignmentStatus} for business ${context.businessId}`,
-    );
-    await insertPausedSystemMessageIfNeeded({
-      conversationId: context.conversation.id,
-      businessId: context.businessId,
-      channel: "sms",
-      context: "mms_fallback",
-      reason: toPausedReason(sendContext.blockReason),
-    });
-    return;
-  }
-
-  const usage = await preflightOutboundSms({
-    businessId: context.businessId,
-    text: fallbackReply,
-    purpose: "mms_fallback",
-  });
-  if (!usage.allowed) {
-    console.warn(
-      `[messaging:webhook] MMS fallback blocked by usage gate: reason=${usage.reason} for business ${context.businessId}`,
-    );
-    await insertPausedSystemMessageIfNeeded({
-      conversationId: context.conversation.id,
-      businessId: context.businessId,
-      channel: "sms",
-      context: "mms_fallback",
-      reason: usageToPausedReason(usage.reason),
-    });
-    return;
-  }
-
-  if (!sendContext.messagingProfileId) {
-    throw new Error(
-      `[messaging:webhook] Missing messaging profile for ${context.to}`,
-    );
-  }
-
-  // Human takeover or a downgrade may have happened while preflight ran.
-  if (!(await canStillSendAutomatedReply(context, "mms_fallback"))) return;
-
-  const result = await sendTenantSms({
-    businessId: context.businessId,
-    from: context.to,
-    to: context.from,
-    text: fallbackReply,
-    messagingProfileId: sendContext.messagingProfileId,
-    purpose: "mms_fallback",
-    idempotencyKey: `mms-fallback:${context.sourceMessageId}`,
-    conversationId: context.conversation.id,
-  });
-  if (result.replayed) return;
-  await addMessage(
-    context.conversation.id,
-    context.businessId,
-    "assistant",
-    fallbackReply,
-    "sms",
-  );
-  await recordOutboundSmsUsage({
-    businessId: context.businessId,
-    text: fallbackReply,
-    source: "mms_fallback",
-    providerMessageId: result.data?.id ?? null,
-    idempotencyKey: result.data?.id
-      ? `outbound:mms_fallback:${result.data.id}`
-      : undefined,
-    metadata: { from: context.to, to: context.from },
-  });
-}
-
-async function processAndReply(
-  context: PersistedInboundContext,
-): Promise<void> {
-  const sendContext = await getOutboundSendContext(context.to);
-  assertSendContextBusiness(sendContext.businessId, context.businessId);
-
-  if (!sendContext.smsReady) {
-    console.warn(
-      `[messaging:webhook] AI reply blocked: reason=${sendContext.blockReason} campaign_status=${sendContext.campaignStatus} assignment_status=${sendContext.assignmentStatus} for business ${context.businessId}`,
-    );
-    await insertPausedSystemMessageIfNeeded({
-      conversationId: context.conversation.id,
-      businessId: context.businessId,
-      channel: "sms",
-      context: "ai_reply",
-      reason: toPausedReason(sendContext.blockReason),
-    });
-    return;
-  }
-
-  if (!sendContext.messagingProfileId) {
-    throw new Error(
-      `[messaging:webhook] Missing messaging profile for ${context.to}`,
-    );
-  }
-
-  console.log(
-    `[messaging:webhook] Generating AI reply (appendOptOut=${context.appendAiOptOut})`,
-  );
-  let aiResult;
-  try {
-    const liveReview = isBookingConfirmationEnabled()
-      ? await supabaseAdmin.rpc("has_live_booking_review", {
-          p_business_id: context.businessId,
-          p_caller: context.from,
-        })
-      : { data: false, error: null };
-    if (liveReview.error) throw new Error("booking_review_lookup_failed");
-    aiResult = liveReview.data
-      ? {
-          text: "Please tell the assistant on your call what needs correcting, so we can review the latest details together.",
-          actions: [],
-          knowledgeGapDetected: false,
-          sourceMessageId: context.sourceMessageId,
-          bookingReview: undefined,
-        }
-      : await processIncomingMessageDetailed(
-          context.businessId,
-          context.from,
-          null,
-          context.text,
-          "sms",
-          null,
-          {
-            persistCustomer: false,
-            persistAssistant: false,
-            sourceMessageId: context.sourceMessageId,
-            contact: context.contact,
-            conversation: context.conversation,
-          },
-        );
-  } catch (error) {
-    if (!isOperationalAiProcessingBlock(error)) throw error;
-
-    console.warn(
-      `[messaging:webhook] AI reply suppressed by AI engine operational control: reason=${error.reason} for business ${context.businessId}`,
-    );
-    await insertPausedSystemMessageIfNeeded({
-      conversationId: context.conversation.id,
-      businessId: context.businessId,
-      channel: "sms",
-      context: "ai_reply",
-      reason: error.reason,
-    });
-    return;
-  }
-
-  const { data: aiSettings, error: settingsError } = await supabaseAdmin
-    .from("ai_settings")
-    .select("sms_response_delay_seconds")
-    .eq("business_id", context.businessId)
-    .maybeSingle<{ sms_response_delay_seconds: number }>();
-  if (settingsError) {
-    throw new Error(
-      `[messaging:webhook] AI delay lookup failed: ${settingsError.message}`,
-    );
-  }
-
-  const delayMs = (aiSettings?.sms_response_delay_seconds ?? 0) * 1000;
-  if (delayMs > 0) {
-    console.log(`[messaging:webhook] Applying delay: ${delayMs}ms`);
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
-  }
-
-  // Re-read both billing and takeover state immediately before billing/send.
-  // This prevents a delayed AI response from racing a downgrade or a human
-  // agent who took control while Anthropic was working.
-  if (!(await canStillSendAutomatedReply(context, "ai_reply"))) return;
-
-  const finalReply = context.appendAiOptOut
-    ? `${aiResult.text}\n\nReply STOP to opt out.`
-    : aiResult.text;
-  const usage = await preflightOutboundSms({
-    businessId: context.businessId,
-    text: finalReply,
-    purpose: "ai_reply",
-  });
-  if (!usage.allowed) {
-    console.warn(
-      `[messaging:webhook] AI reply blocked by usage gate: reason=${usage.reason} for business ${context.businessId}`,
-    );
-    await insertPausedSystemMessageIfNeeded({
-      conversationId: context.conversation.id,
-      businessId: context.businessId,
-      channel: "sms",
-      context: "ai_reply",
-      reason: usageToPausedReason(usage.reason),
-    });
-    return;
-  }
-
-  if (!(await canStillSendAutomatedReply(context, "ai_reply"))) return;
-
-  // A booking read-back has a durable claim before the provider boundary.
-  // Unknown acceptance is never retried as another send.
-  const summaryClaim = aiResult.bookingReview
-    ? await claimBookingSummarySend({
-        businessId: context.businessId,
-        draftId: aiResult.bookingReview.draftId,
-        revision: aiResult.bookingReview.revision,
-        sender: context.to,
-        destination: context.from,
-        content: finalReply,
-      })
-    : null;
-  if (summaryClaim && !summaryClaim.send) {
-    if (summaryClaim.record.status === "accepted")
-      await finalizeBookingSummarySend(summaryClaim.record);
-    return;
-  }
-  let result;
-  let summaryMessage: { id: string } | null = null;
-  try {
-    result = await sendTenantSms({
-      businessId: context.businessId,
-      from: context.to,
-      to: context.from,
-      text: finalReply,
-      messagingProfileId: sendContext.messagingProfileId!,
-      purpose: "ai_reply",
-      conversationId: context.conversation.id,
-      idempotencyKey: summaryClaim
-        ? `booking-summary:${summaryClaim.record.draft_id}:${summaryClaim.record.revision}`
-        : `ai-reply:${context.sourceMessageId}`,
-    });
-    if (result.replayed && !summaryClaim) return;
-    if (summaryClaim) {
-      if (!result.data?.id)
-        throw new Error("booking_summary_acceptance_unknown");
-      const accepted = await recordBookingSummaryAcceptance(
-        summaryClaim.record,
-        result.data.id,
-        new Date().toISOString(),
-      );
-      summaryMessage = await finalizeBookingSummarySend(accepted);
-    }
-  } catch (error) {
-    if (summaryClaim) await markBookingSummaryUncertain(summaryClaim.record);
-    throw error;
-  }
-  const occurredAt = new Date();
-  try {
-    recordBusinessMetricEventBestEffort({
-      businessId: context.businessId,
-      metricKey: "ai_conversation_engaged",
-      quantity: 1,
-      occurredAt,
-      sourceKey: buildAiConversationSourceKey(
-        context.conversation.id,
-        occurredAt,
-      ),
-      origin: null,
-    });
-  } catch {
-    console.error("[messaging:webhook] Metric recording failed:", {
-      businessId: context.businessId,
-      metricKey: "ai_conversation_engaged",
-    });
-  }
-  const assistantMessage =
-    summaryMessage ??
-    (await addMessage(
-      context.conversation.id,
-      context.businessId,
-      "assistant",
-      finalReply,
-      "sms",
-    ));
-  for (const action of aiResult.actions ?? []) {
-    try {
-      await finalizeGoalLinkEvent({
-        businessId: context.businessId,
-        action,
-        assistantMessageId: assistantMessage.id,
-        occurredAt,
-      });
-    } catch (error) {
-      console.error(
-        "[messaging:webhook] Goal event finalization failed:",
-        {
-          businessId: context.businessId,
-          conversationId: context.conversation.id,
-          sourceMessageId: action.sourceMessageId,
-          assistantMessageId: assistantMessage.id,
-        },
-        error,
-      );
-    }
-  }
-  if (!summaryClaim)
-    await recordOutboundSmsUsage({
-      businessId: context.businessId,
-      text: finalReply,
-      source: "ai_reply",
-      providerMessageId: result.data?.id ?? null,
-      idempotencyKey: result.data?.id
-        ? `outbound:ai_reply:${result.data.id}`
-        : undefined,
-      metadata: { from: context.to, to: context.from },
-    });
-  if (aiResult.knowledgeGapDetected && aiResult.sourceMessageId) {
-    const sourceMessageId = aiResult.sourceMessageId;
-    try {
-      await recordKnowledgeGap({
-        businessId: context.businessId,
-        sourceMessageId,
-        aiResponseText: finalReply,
-      });
-    } catch (error) {
-      console.error(
-        "[messaging:webhook] Knowledge gap capture failed:",
-        { businessId: context.businessId, sourceMessageId },
-        error,
-      );
-    }
-  }
-}
-
-async function shouldAppendAiOptOut(conversationId: string): Promise<boolean> {
-  const { data, error } = await supabaseAdmin
-    .from("messages")
-    .select("id")
-    .eq("conversation_id", conversationId)
-    .eq("role", "assistant")
-    .eq("channel", "sms")
-    .limit(1)
-    .maybeSingle<{ id: string }>();
-
-  if (error) {
-    throw new Error(
-      `[messaging:webhook] Failed to determine prior SMS replies for conversation ${conversationId}: ${error.message}`,
-    );
-  }
-  return !data;
-}
-
-async function canStillSendAutomatedReply(
-  context: Pick<PersistedInboundContext, "businessId" | "conversation">,
-  purpose: Extract<OutboundSmsPurpose, "ai_reply" | "mms_fallback">,
-): Promise<boolean> {
-  const [entitlements, conversation] = await Promise.all([
-    resolveBusinessEntitlements(context.businessId),
-    getConversationAiState(context.conversation.id),
-  ]);
-  if (
-    !canUseFeature(entitlements, "ai_sms_conversations") ||
-    !isAiHandlingActive(conversation)
-  ) {
-    return false;
-  }
-
-  // Keep the uncached operational resolver as the final await in this
-  // decision. On the pre-send call, this preserves Diff 3A's narrowest
-  // possible state-read-to-Telnyx race window. Resolver uncertainty throws so
-  // the background path fails closed rather than treating it as allowed.
-  return canSendOutboundSmsOperationally(context, purpose);
-}
-
-function isOperationalAiProcessingBlock(
-  error: unknown,
-): error is AIProcessingBlockedError & {
-  reason: Extract<
-    PausedReason,
-    "account_suspended" | "texting_paused" | "ai_replies_paused"
-  >;
-} {
-  return (
-    error instanceof AIProcessingBlockedError &&
-    (error.reason === "account_suspended" ||
-      error.reason === "texting_paused" ||
-      error.reason === "ai_replies_paused")
-  );
-}
-
-async function canSendOutboundSmsOperationally(
-  context: Pick<PersistedInboundContext, "businessId" | "conversation">,
-  purpose: Extract<OutboundSmsPurpose, "ai_reply" | "mms_fallback">,
-): Promise<boolean> {
-  const access = await resolveOutboundSmsOperationalAccess(
-    context.businessId,
-    purpose,
-  );
-  if (access.allowed) return true;
-
-  console.warn(
-    `[messaging:webhook] ${purpose} blocked by operational controls: reason=${access.reason} for business ${context.businessId}`,
-  );
-  await insertPausedSystemMessageIfNeeded({
-    conversationId: context.conversation.id,
-    businessId: context.businessId,
-    channel: "sms",
-    context: purpose,
-    reason: access.reason,
-  });
-  return false;
-}
-
 function messageEventKey(eventId: string | undefined, rawBody: string): string {
   const stableId =
     eventId?.trim() || createHash("sha256").update(rawBody).digest("hex");
   return `telnyx:message.received:${stableId}`;
 }
 
-function dispatchInBackground(promise: Promise<void>, label: string): void {
-  promise.catch((error) => {
-    console.error(`[messaging:webhook] ${label} failed:`, error);
-  });
-}
-
-function assertSendContextBusiness(
-  resolvedBusinessId: string,
-  expectedBusinessId: string,
-): void {
-  if (resolvedBusinessId !== expectedBusinessId) {
-    throw new Error(
-      `[messaging:webhook] Outbound number resolved to business ${resolvedBusinessId}, expected ${expectedBusinessId}.`,
-    );
-  }
-}
-
-function toPausedReason(
-  reason: SmsBlockReason | null,
-): "campaign_not_approved" | "assignment_pending" | "assignment_failed" {
-  if (reason === "assignment_failed") return "assignment_failed";
-  if (reason === "assignment_pending") return "assignment_pending";
-  return "campaign_not_approved";
-}
-
-function usageToPausedReason(reason: UsageBlockReason): PausedReason {
-  if (isOutboundSmsOperationalBlockReason(reason)) return reason;
-  if (reason === "usage_limit_reached") return "usage_limit_reached";
-  if (reason === "telnyx_submission_disabled") {
-    return "submission_disabled";
-  }
-  return "billing_paused";
-}
+// Staff are emailed when this route crashes or keeps answering with a server
+// error (rate-limited; see src/lib/monitoring).
+export const POST = withErrorReporting("messaging/webhook", handlePost);

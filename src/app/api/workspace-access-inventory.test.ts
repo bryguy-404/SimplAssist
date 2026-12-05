@@ -81,17 +81,70 @@ function routeSource(relativePath: string): string {
   return readFileSync(new URL(relativePath, import.meta.url), "utf8");
 }
 
-function handlerSource(source: string, method: string): string {
-  const marker = `export async function ${method}(`;
-  const start = source.indexOf(marker);
-  if (start === -1) return "";
+const WRAPPER_IMPORT =
+  'import { withErrorReporting } from "@/lib/monitoring/withErrorReporting";';
 
-  const nextHandler = source.indexOf(
-    "export async function ",
-    start + marker.length,
+const NEXT_HANDLER =
+  /^(?:export async function |async function handle[A-Z][a-z]+\(|export const (?:GET|POST|PUT|PATCH|DELETE) = )/m;
+
+function handlerSource(source: string, method: string): string {
+  let marker = `export async function ${method}(`;
+  let start = source.indexOf(marker);
+  if (start === -1) {
+    // A route wrapped for error reporting keeps its body in `handleMethod`
+    // and exports `const METHOD = withErrorReporting("...", handleMethod)`.
+    // The wrapper only observes the result, so the gate is still checked on
+    // the body, and only when the export really is that body.
+    const name = `handle${method[0]}${method.slice(1).toLowerCase()}`;
+    const exported = new RegExp(
+      `^export const ${method} = withErrorReporting\\("[^"]+", ${name}\\);$`,
+      "m",
+    );
+    if (!exported.test(source)) return "";
+    // It must be the real wrapper, imported under its own name.
+    if (!source.includes(WRAPPER_IMPORT)) return "";
+    marker = `async function ${name}(`;
+    start = source.search(new RegExp(`^async function ${name}\\(`, "m"));
+    if (start === -1) return "";
+  }
+
+  const rest = source.slice(start + marker.length);
+  const nextHandler = rest.search(NEXT_HANDLER);
+  return source.slice(
+    start,
+    nextHandler === -1 ? undefined : start + marker.length + nextHandler,
   );
-  return source.slice(start, nextHandler === -1 ? undefined : nextHandler);
 }
+
+describe("error-reporting wrapper used by gated routes", () => {
+  const wrapper = readFileSync(
+    new URL("../../lib/monitoring/withErrorReporting.ts", import.meta.url),
+    "utf8",
+  );
+
+  it("does no awaited work of its own before the route's handler runs", () => {
+    // Wrapped routes are checked on their handler body, which is only sound
+    // while the wrapper itself awaits nothing ahead of the handler (and so
+    // ahead of the access gate).
+    const firstAwait = wrapper.indexOf("await ");
+    expect(firstAwait).toBeGreaterThan(-1);
+    expect(wrapper.slice(firstAwait)).toMatch(/^await handler\(\.\.\.args\)/);
+    expect(wrapper.match(/await /g)).toHaveLength(1);
+  });
+
+  it("refuses a look-alike wrapper", () => {
+    const body =
+      'async function handlePost() {\n  await requireWorkspaceRouteAccess();\n}\n' +
+      'export const POST = withErrorReporting("x", handlePost);\n';
+    expect(handlerSource(`${WRAPPER_IMPORT}\n${body}`, "POST")).toContain("handlePost");
+    expect(
+      handlerSource(`import { withAudit as withErrorReporting } from "@/lib/audit";\n${body}`, "POST"),
+    ).toBe("");
+    expect(
+      handlerSource(`async function withErrorReporting() {}\n${body}`, "POST"),
+    ).toBe("");
+  });
+});
 
 describe("authenticated API workspace-access inventory", () => {
   for (const route of REQUIRED_ROUTES) {

@@ -17,6 +17,51 @@ describe("CalendarView Google OAuth availability", () => {
   });
 });
 
+describe("CalendarView rejected Google connection", () => {
+  it("explains the empty Calendar without offering a fresh connect", () => {
+    const html = renderToStaticMarkup(
+      <CalendarView
+        isConnected={false}
+        needsReconnect
+        googleEmail="owner@example.com"
+      />
+    );
+
+    expect(html).toContain("Google Calendar needs reconnecting");
+    expect(html).toContain(
+      "Your appointments will show here again once you reconnect."
+    );
+    expect(html).toContain("Connected account: owner@example.com");
+    expect(html).not.toContain("Connect your Google Calendar");
+    expect(html).not.toContain("Previously connected");
+    expect(html).not.toContain('aria-label="Create event"');
+  });
+
+  it("keeps the booking-status notice above the reconnect explanation", () => {
+    const html = renderToStaticMarkup(
+      <CalendarView
+        isConnected={false}
+        needsReconnect
+        googleEmail={null}
+        eventCreationState="state_unavailable"
+      />
+    );
+
+    expect(html).toContain('role="status"');
+    expect(html.indexOf('role="status"')).toBeLessThan(
+      html.indexOf("Google Calendar needs reconnecting")
+    );
+  });
+
+  it("ignores the flag while the Calendar is connected", () => {
+    const html = renderToStaticMarkup(
+      <CalendarView isConnected needsReconnect googleEmail={null} />
+    );
+
+    expect(html).not.toContain("Google Calendar needs reconnecting");
+  });
+});
+
 describe("CalendarView event creation controls", () => {
   const event = {
     id: "event-1",

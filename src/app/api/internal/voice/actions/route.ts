@@ -1,3 +1,4 @@
+import { withErrorReporting } from "@/lib/monitoring/withErrorReporting";
 import { isBookingConfirmationEnabled } from '@/lib/booking/draft';
 import { getBookingModelContext } from '@/lib/booking/modelContext.server';
 import { timingSafeEqual } from "node:crypto";
@@ -32,7 +33,7 @@ const schema = z.discriminatedUnion("operation", [
     })
     .strict(),
 ]);
-export async function POST(request: NextRequest) {
+async function handlePost(request: NextRequest) {
   const token = process.env.VOICE_INTERNAL_TOKEN || "";
   const actual = Buffer.from(request.headers.get("authorization") || ""),
     expected = Buffer.from(`Bearer ${token}`);
@@ -118,3 +119,7 @@ export async function POST(request: NextRequest) {
     );
   }
 }
+
+// Staff are emailed when this route crashes or keeps answering with a server
+// error (rate-limited; see src/lib/monitoring).
+export const POST = withErrorReporting("internal/voice/actions", handlePost);

@@ -1,8 +1,11 @@
+import { withErrorReporting } from "@/lib/monitoring/withErrorReporting";
 import { NextRequest, NextResponse } from "next/server";
 import { telnyx } from "@/lib/messaging/client";
 import {
-  markProcessedOnce,
-  releaseProcessedEvent,
+  claimTelnyxWebhookEvent,
+  completeMessagingWebhookEvent,
+  releaseMessagingWebhookClaim,
+  RetryableWebhookError,
 } from "@/lib/messaging/idempotency";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import {
@@ -39,15 +42,23 @@ import { continuePendingBrandRegistration } from "@/lib/onboarding/continueRegis
 //
 // Invariants (mirror the messaging webhook):
 // - Verify Ed25519 signature first; 403 on failure.
-// - Deliberate-ack paths (duplicate, no resource id, genuine not-found —
-//   the archived/foreign-resource zombie guard) return 200 and keep the
-//   idempotency claim: a retry could never succeed for them.
+// - Every event is CLAIMED before it is handled and marked COMPLETE only
+//   after (claimTelnyxWebhookEvent in @/lib/messaging/idempotency). A
+//   process that dies mid-handler leaves an unfinished claim, so Telnyx's
+//   redelivery is asked to retry (500) while the claim is fresh and takes it
+//   over once it has sat unfinished for two minutes. A duplicate that
+//   arrives while another delivery is still working also gets 500, never an
+//   acknowledgement on the first delivery's behalf.
+// - Deliberate-ack paths (already-completed duplicate, no resource id,
+//   genuine not-found — the archived/foreign-resource zombie guard) return
+//   200 and complete the claim: a retry could never succeed for them.
 // - PROCESSING FAILURES (DB errors in lookup or transition) release the
-//   idempotency claim and return 500 so Telnyx's retry redelivers
-//   (record-and-let-retry). Recovery holds UNLESS a timeout-triggered
-//   duplicate already acked the event during the failing attempt's window —
-//   see the honest-limits note in @/lib/messaging/idempotency. Loss shrinks
-//   from "every failure" to that race; the §5 schema extension closes it.
+//   claim and return 500 so Telnyx's retry redelivers at once
+//   (record-and-let-retry).
+// - A takeover replays the event minutes late. Campaign events are ordered
+//   by their carrier timestamp already; a brand event taken over is skipped
+//   (audit only) when a different brand status was written after the event
+//   happened, so a late replay cannot undo a newer decision.
 // - Status-transition guard via conditional UPDATE: race-safe against
 //   simultaneous webhook deliveries (no SELECT-then-UPDATE TOCTOU window),
 //   and it makes retries idempotent: a retry after a mid-flight failure
@@ -63,7 +74,7 @@ import { continuePendingBrandRegistration } from "@/lib/onboarding/continueRegis
 // the NOT NULL business_id constraint on telnyx_registration_events. These
 // get console.warn only. Consider a separate orphaned_webhook_events table or
 // nullable business_id in a future phase if this becomes a debugging blocker.
-export async function POST(request: NextRequest) {
+async function handlePost(request: NextRequest) {
   const rawBody = await request.text();
   const headers: Record<string, string> = {};
   request.headers.forEach((v, k) => {
@@ -81,9 +92,10 @@ export async function POST(request: NextRequest) {
   try {
     await handleEvent(event);
   } catch (err) {
-    // The claim was released inside handleEvent (or its release threw, in
-    // which case the row dead-letters until the reaper — same residual as
-    // a crash). Non-2xx makes Telnyx redeliver and reprocess.
+    // Either the claim was released inside handleEvent (if that release
+    // failed, a redelivery takes the unfinished claim over after two
+    // minutes), or another delivery still holds this event. Non-2xx makes
+    // Telnyx redeliver and reprocess.
     console.error("[registration:webhook] Handler error:", err);
     return new NextResponse("Handler Error", { status: 500 });
   }
@@ -106,14 +118,26 @@ async function handleEvent(event: unknown): Promise<void> {
     `[registration:webhook] event_type=${eventType} event_id=${eventId}`
   );
 
+  let claimToken: string | null = null;
+  let reclaimed = false;
   if (eventId) {
-    const isFirstTime = await markProcessedOnce(eventId);
-    if (!isFirstTime) {
-      console.log(
-        `[registration:webhook] Idempotency: event ${eventId} already processed, skipping`
+    // A claim error propagates: POST answers 500 and Telnyx redelivers.
+    const claim = await claimTelnyxWebhookEvent(eventId);
+    if (claim.outcome !== "claimed") {
+      if (claim.outcome === "completed") {
+        console.log(
+          `[registration:webhook] Idempotency: event ${eventId} already processed, skipping`
+        );
+        return;
+      }
+      // Another delivery holds this event and may still fail or have died.
+      // Never acknowledge on its behalf: ask Telnyx to come back.
+      throw new RetryableWebhookError(
+        `[registration:webhook] Event ${eventId} is still in progress; requesting retry`
       );
-      return;
     }
+    claimToken = claim.claimToken;
+    reclaimed = claim.reclaimed;
   } else {
     console.warn(
       "[registration:webhook] Missing event.data.id, skipping idempotency check"
@@ -121,15 +145,35 @@ async function handleEvent(event: unknown): Promise<void> {
   }
 
   try {
-    await processClaimedEvent(event, eventData);
+    await processClaimedEvent(event, eventData, { reclaimed });
   } catch (err) {
-    // Release our claim so Telnyx's retry re-inserts and reprocesses. If the
-    // release itself throws, the row stays claimed (dead-letter until the
-    // reaper follow-up) and we still propagate for the 500.
-    if (eventId) {
-      await releaseProcessedEvent(eventId);
+    // Release our claim so Telnyx's retry claims afresh and reprocesses. If
+    // the release fails the claim stays unfinished and a redelivery takes it
+    // over after two minutes; the original error still propagates for the 500.
+    if (eventId && claimToken) {
+      try {
+        await releaseMessagingWebhookClaim(eventId, claimToken);
+      } catch (releaseErr) {
+        console.error(
+          `[registration:webhook] claim release failed for ${eventId}; a redelivery can take it over after two minutes:`,
+          releaseErr
+        );
+      }
     }
     throw err;
+  }
+
+  if (eventId && claimToken) {
+    // The work is done. A failure to record that is logged, not retried:
+    // asking for a redelivery could only repeat work that succeeded.
+    try {
+      await completeMessagingWebhookEvent(eventId, claimToken);
+    } catch (completeErr) {
+      console.error(
+        `[registration:webhook] Failed to mark event ${eventId} complete:`,
+        completeErr
+      );
+    }
   }
 }
 
@@ -142,7 +186,8 @@ async function processClaimedEvent(
         occurred_at?: string;
         payload?: unknown;
       }
-    | undefined
+    | undefined,
+  delivery: { reclaimed: boolean }
 ): Promise<void> {
   const eventType = eventData?.event_type;
   const payload = (eventData?.payload ?? {}) as Record<string, unknown>;
@@ -277,6 +322,28 @@ async function processClaimedEvent(
     const rejectionReason =
       mapped.dbStatus === "rejected" ? extractRejectionReason(payload) : null;
 
+    if (
+      kind === "brand" &&
+      delivery.reclaimed &&
+      isStaleBrandReplay(business, mapped.dbStatus, eventData?.occurred_at)
+    ) {
+      // This delivery took over an event whose first attempt died minutes
+      // ago, and a different brand status has been recorded since the event
+      // happened. Applying it now would undo the newer decision.
+      console.warn(
+        `[registration:webhook] brand event for business ${business.id} is older than the recorded brand status; auditing without applying`
+      );
+      await appendRegistrationEvent({
+        businessId: business.id,
+        eventType: auditEventType,
+        resourceType: kind,
+        resourceId,
+        status: "audit_only_stale_replay",
+        rawPayload: event as Record<string, unknown>,
+      });
+      return;
+    }
+
     let statusChanged = false;
     let campaignTransition: CampaignTransitionOutcome | null = null;
     if (mapped.dbStatus !== null) {
@@ -316,6 +383,9 @@ async function processClaimedEvent(
       rawPayload: event as Record<string, unknown>,
     });
 
+    // Unknown brand statuses are reported to staff by the pending-brand
+    // sweep, which reads the whole brand from the carrier. Webhook payloads
+    // vary in shape, so alerting from here would cry wolf on healthy brands.
     if (
       kind === "campaign" &&
       mapped.dbStatus === "approved" &&
@@ -387,6 +457,28 @@ async function processClaimedEvent(
 interface BusinessRow extends CampaignStatusSnapshot {
   name: string;
   authorized_rep_email: string | null;
+  brand_status_updated_at?: string | null;
+}
+
+/**
+ * Brand transitions are not ordered by carrier time (campaign ones are), so a
+ * replay that arrives minutes late needs its own check. Stale means: the
+ * account already holds a DIFFERENT brand status, and that status was written
+ * after this event happened. Anything that cannot be compared is not stale.
+ */
+function isStaleBrandReplay(
+  business: BusinessRow,
+  newStatus: RegistrationStatus | null,
+  occurredAt: string | null | undefined
+): boolean {
+  if (newStatus === null) return false;
+  if (!business.brand_status || business.brand_status === newStatus) return false;
+  const happenedAt = occurredAt ? Date.parse(occurredAt) : Number.NaN;
+  const recordedAt = business.brand_status_updated_at
+    ? Date.parse(business.brand_status_updated_at)
+    : Number.NaN;
+  if (!Number.isFinite(happenedAt) || !Number.isFinite(recordedAt)) return false;
+  return recordedAt > happenedAt;
 }
 
 async function lookupBusiness(
@@ -412,6 +504,7 @@ async function lookupBusiness(
         "telnyx_campaign_id",
         "telnyx_messaging_profile_id",
         "brand_status",
+        "brand_status_updated_at",
         "campaign_status",
         "campaign_status_updated_at",
         "campaign_rejection_reason",
@@ -573,3 +666,7 @@ function pickString(
   return null;
 }
 import { reconcileReviewTextingCampaignEvent } from "@/lib/billing/reviewTextingHandoff.server";
+
+// Staff are emailed when this route crashes or keeps answering with a server
+// error (rate-limited; see src/lib/monitoring).
+export const POST = withErrorReporting("messaging/registration/status", handlePost);

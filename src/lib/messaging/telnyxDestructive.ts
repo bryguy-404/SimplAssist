@@ -332,6 +332,15 @@ export async function preauthorizeTelnyxBrandDeletion(
   requiredProviderId(authorization);
 }
 
+/**
+ * Every irreversible Telnyx call is made once and given ten seconds. The SDK
+ * default (sixty seconds, retried twice) can outlast the two-minute
+ * reservation a caller holds on the step, and a retry after an unclear answer
+ * is not this layer's decision: the caller records the outcome as unknown and
+ * decides what happens next.
+ */
+const IRREVERSIBLE_CALL_OPTIONS = { maxRetries: 0, timeout: 10_000 } as const;
+
 export async function releaseTelnyxPhoneNumber(
   scope: TelnyxRemoteMutationScope
 ): Promise<void> {
@@ -346,7 +355,7 @@ export async function releaseTelnyxPhoneNumber(
   );
   const providerId = requiredProviderId(authorization);
   recheckRuntimeGate(firstPermit.protectedIds);
-  await telnyx.phoneNumbers.delete(providerId);
+  await telnyx.phoneNumbers.delete(providerId, IRREVERSIBLE_CALL_OPTIONS);
 }
 
 export async function unassignTelnyxPhoneNumberCampaign(
@@ -363,7 +372,10 @@ export async function unassignTelnyxPhoneNumberCampaign(
   );
   const canonicalE164 = requiredCanonicalE164(authorization);
   recheckRuntimeGate(firstPermit.protectedIds);
-  await telnyx.messaging10dlc.phoneNumberCampaigns.delete(canonicalE164);
+  await telnyx.messaging10dlc.phoneNumberCampaigns.delete(
+    canonicalE164,
+    IRREVERSIBLE_CALL_OPTIONS
+  );
 }
 
 export async function deactivateTelnyxCampaign(
@@ -410,7 +422,7 @@ export async function deactivateTelnyxCampaign(
   await telnyx.messaging10dlc.campaign.deactivate(finalProviderId, {
     // A deactivation is not safely replayable after an ambiguous transport
     // result. The durable caller fence owns all subsequent retry decisions.
-    maxRetries: 0,
+    ...IRREVERSIBLE_CALL_OPTIONS,
   });
   return "deactivated";
 }
@@ -429,7 +441,10 @@ export async function deleteTelnyxBrand(
   );
   const providerId = requiredProviderId(authorization);
   recheckRuntimeGate(firstPermit.protectedIds);
-  await telnyx.messaging10dlc.brand.delete(providerId);
+  await telnyx.messaging10dlc.brand.delete(
+    providerId,
+    IRREVERSIBLE_CALL_OPTIONS
+  );
 }
 
 export async function deleteTelnyxMessagingProfile(
@@ -446,7 +461,10 @@ export async function deleteTelnyxMessagingProfile(
   );
   const providerId = requiredProviderId(authorization);
   recheckRuntimeGate(firstPermit.protectedIds);
-  await telnyx.messagingProfiles.delete(providerId);
+  await telnyx.messagingProfiles.delete(
+    providerId,
+    IRREVERSIBLE_CALL_OPTIONS
+  );
 }
 
 export async function deleteTelnyxVoiceApplication(
@@ -463,5 +481,8 @@ export async function deleteTelnyxVoiceApplication(
   );
   const providerId = requiredProviderId(authorization);
   recheckRuntimeGate(firstPermit.protectedIds);
-  await telnyx.callControlApplications.delete(providerId);
+  await telnyx.callControlApplications.delete(
+    providerId,
+    IRREVERSIBLE_CALL_OPTIONS
+  );
 }

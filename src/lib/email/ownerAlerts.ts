@@ -237,6 +237,12 @@ export async function sendSmsAllowanceReachedEmail(
 
 export async function sendCalendarDisconnectedEmail(input: {
   businessId: string;
+  /**
+   * True when Google rejected the connection but it could not be removed yet
+   * because bookings were still in progress. Reconnecting then has to use the
+   * same Google account, so the email says so.
+   */
+  connectionKept?: boolean;
 }): Promise<boolean> {
   return sendOwnerAlert({
     businessId: input.businessId,
@@ -244,12 +250,16 @@ export async function sendCalendarDisconnectedEmail(input: {
     content: (brand, business) => {
       const settingsUrl = absoluteUrl("/settings", brand);
       return {
-        subject: "Your Google Calendar was disconnected",
+        subject: input.connectionKept
+          ? "Your Google Calendar needs reconnecting"
+          : "Your Google Calendar was disconnected",
         paragraphs: [
           "Hi,",
           `Google stopped accepting the calendar connection for ${business.name}. This usually happens when access is removed in your Google account or the sign-in expires.`,
           "Until you reconnect, your assistant can't check your availability or add appointments to your calendar. Customers can still ask for an appointment, and those requests are saved for you to review instead of being booked automatically.",
-          `Reconnect Google Calendar in Settings: ${settingsUrl}`,
+          input.connectionKept
+            ? `Reconnect Google Calendar in Settings, using the same Google account as before: ${settingsUrl}`
+            : `Reconnect Google Calendar in Settings: ${settingsUrl}`,
           `— The ${brand.name} Team`,
         ],
         linkUrls: [settingsUrl],

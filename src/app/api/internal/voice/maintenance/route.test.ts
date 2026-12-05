@@ -10,6 +10,10 @@ const mocks = vi.hoisted(() => ({
   reconcileBookingSummarySends: vi.fn(),
   reconcileCallScreening: vi.fn(),
   bookingEnabled: vi.fn(),
+  healUnrecordedVoiceRenewalPayments: vi.fn(),
+  retryGoogleCalendarReconnectNotices: vi.fn(),
+  sweepAiReplyJobs: vi.fn(),
+  sweepUnpaidChatOnlyAttempts: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -44,6 +48,18 @@ vi.mock("@/lib/voice/voicemail.server", () => ({
 vi.mock("@/lib/call-screening/settings.server", () => ({
   reconcileCallScreening: mocks.reconcileCallScreening,
 }));
+vi.mock("@/lib/voice/renewalPaymentHeal.server", () => ({
+  healUnrecordedVoiceRenewalPayments: mocks.healUnrecordedVoiceRenewalPayments,
+}));
+vi.mock("@/lib/messaging/aiReplyJobsRunner.server", () => ({
+  sweepAiReplyJobs: mocks.sweepAiReplyJobs,
+}));
+vi.mock("@/lib/stripe/chatOnlyAttemptRetirement.server", () => ({
+  sweepUnpaidChatOnlyAttempts: mocks.sweepUnpaidChatOnlyAttempts,
+}));
+vi.mock("@/lib/google/reconnectNotice.server", () => ({
+  retryGoogleCalendarReconnectNotices: mocks.retryGoogleCalendarReconnectNotices,
+}));
 
 import { POST } from "./route";
 
@@ -69,6 +85,10 @@ beforeEach(() => {
     mocks.reconcileBookingNotifications,
     mocks.reconcileBookingSummarySends,
     mocks.reconcileCallScreening,
+    mocks.healUnrecordedVoiceRenewalPayments,
+    mocks.retryGoogleCalendarReconnectNotices,
+    mocks.sweepAiReplyJobs,
+    mocks.sweepUnpaidChatOnlyAttempts,
   ]) {
     job.mockResolvedValue(undefined);
   }
@@ -81,6 +101,24 @@ afterEach(() => {
 });
 
 describe("voice maintenance heartbeat", () => {
+  it("recovers interrupted AI text replies on every heartbeat, even when voice maintenance fails", async () => {
+    mocks.maintainVoicePilot.mockRejectedValue(new Error("voice down"));
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    expect(mocks.sweepAiReplyJobs).toHaveBeenCalledOnce();
+  });
+
+  it("does not let a failing reply sweep affect the heartbeat", async () => {
+    mocks.sweepAiReplyJobs.mockRejectedValue(new Error("sweep failed"));
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.maintainVoicePilot).toHaveBeenCalledOnce();
+  });
+
   it("rejects a wrong token without running anything", async () => {
     const response = await POST(request("x".repeat(40)));
 
@@ -96,6 +134,66 @@ describe("voice maintenance heartbeat", () => {
     expect(mocks.maintainVoicePilot).toHaveBeenCalledOnce();
     expect(mocks.reconcileBookingDrafts).toHaveBeenCalledOnce();
     expect(mocks.reconcileBookingSummarySends).toHaveBeenCalledOnce();
+    expect(mocks.healUnrecordedVoiceRenewalPayments).toHaveBeenCalledOnce();
+    expect(mocks.retryGoogleCalendarReconnectNotices).toHaveBeenCalledOnce();
+    expect(mocks.sweepUnpaidChatOnlyAttempts).toHaveBeenCalledOnce();
+  });
+
+  it("runs the self-throttled jobs only after the voice work", async () => {
+    await POST(request());
+
+    const voiceOrder = mocks.maintainVoicePilot.mock.invocationCallOrder[0];
+    expect(
+      mocks.healUnrecordedVoiceRenewalPayments.mock.invocationCallOrder[0],
+    ).toBeGreaterThan(voiceOrder);
+    expect(
+      mocks.retryGoogleCalendarReconnectNotices.mock.invocationCallOrder[0],
+    ).toBeGreaterThan(voiceOrder);
+    expect(
+      mocks.sweepUnpaidChatOnlyAttempts.mock.invocationCallOrder[0],
+    ).toBeGreaterThan(voiceOrder);
+  });
+
+  it.each([
+    ["the renewal payment check", mocks.healUnrecordedVoiceRenewalPayments],
+    ["the calendar notice retry", mocks.retryGoogleCalendarReconnectNotices],
+    ["the unpaid Chat Only signup cleanup", mocks.sweepUnpaidChatOnlyAttempts],
+  ])("stays healthy for voice when %s fails", async (_label, job) => {
+    job.mockRejectedValue(new Error("stripe or mail down"));
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(200);
+    expect(mocks.maintainVoicePilot).toHaveBeenCalledOnce();
+  });
+
+  it("does not hold the heartbeat for a slow renewal payment check", async () => {
+    vi.useFakeTimers();
+    let finishHeal: () => void = () => {};
+    mocks.healUnrecordedVoiceRenewalPayments.mockImplementation(
+      () => new Promise<void>((resolve) => { finishHeal = resolve; }),
+    );
+
+    const response = POST(request());
+    await vi.advanceTimersByTimeAsync(600);
+
+    expect((await response).status).toBe(200);
+    expect(mocks.retryGoogleCalendarReconnectNotices).toHaveBeenCalledOnce();
+
+    // Let the background run finish so no copy is left in flight.
+    finishHeal();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("skips both when voice maintenance itself needs a retry", async () => {
+    mocks.maintainVoicePilot.mockRejectedValue(new Error("voice state"));
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(503);
+    expect(mocks.healUnrecordedVoiceRenewalPayments).not.toHaveBeenCalled();
+    expect(mocks.retryGoogleCalendarReconnectNotices).not.toHaveBeenCalled();
+    expect(mocks.sweepUnpaidChatOnlyAttempts).not.toHaveBeenCalled();
   });
 
   it("stays healthy for voice when text-delivery polling fails", async () => {

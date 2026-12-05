@@ -1,3 +1,4 @@
+import { withErrorReporting } from "@/lib/monitoring/withErrorReporting";
 import { reconcileTenantSmsSends } from "@/lib/messaging/tenantSmsSend.server";
 import { reconcileBookingSummarySends } from "@/lib/booking/summarySend.server";
 import { reconcileBookingNotifications } from "@/lib/booking/notifications.server";
@@ -11,9 +12,13 @@ import { drainFallback } from "@/lib/voice/routing";
 import { maintainVoicePilot } from "@/lib/voice/maintenance";
 import { reconcileCallScreening } from "@/lib/call-screening/settings.server";
 import { purgeExpiredVoicemailRecordsHourly } from "@/lib/voice/voicemail.server";
+import { healUnrecordedVoiceRenewalPayments } from "@/lib/voice/renewalPaymentHeal.server";
+import { retryGoogleCalendarReconnectNotices } from "@/lib/google/reconnectNotice.server";
+import { sweepAiReplyJobs } from "@/lib/messaging/aiReplyJobsRunner.server";
+import { sweepUnpaidChatOnlyAttempts } from "@/lib/stripe/chatOnlyAttemptRetirement.server";
 
 export const dynamic = "force-dynamic";
-export async function POST(request: NextRequest) {
+async function handlePost(request: NextRequest) {
   const token = process.env.VOICE_INTERNAL_TOKEN || "";
   const expected = Buffer.from(`Bearer ${token}`);
   const actual = Buffer.from(request.headers.get("authorization") || "");
@@ -40,6 +45,13 @@ export async function POST(request: NextRequest) {
     VOICEMAIL_RETENTION_WAIT_MS,
     purgeExpiredVoicemailRecordsHourly,
   );
+  // Finishes AI text replies that a restart or crash interrupted. Runs before
+  // the voice block so a voice problem can never stop replies being recovered.
+  // Only replies between two and fifteen minutes late are picked up, so a
+  // run that outlasts its wait simply finishes in the background.
+  await runSideJob("ai-reply-jobs", AI_REPLY_SWEEP_WAIT_MS, async () => {
+    await sweepAiReplyJobs();
+  });
   try {
     // Only this block decides the worker's voice readiness.
     await maintainVoicePilot(deps.db, deps.telnyx, (id) =>
@@ -60,6 +72,30 @@ export async function POST(request: NextRequest) {
       await reconcileBookingSummarySends();
     });
   }
+  // All three throttle themselves to one real run every ten minutes and are only
+  // given a moment here; a run that needs longer finishes in the background.
+  // Placed last so they can never delay the voice work above.
+  //
+  // Re-syncs a Pro account when Stripe says its month is paid but the
+  // "payment succeeded" message never reached us, so answering is not paused.
+  await runSideJob(
+    "voice-renewal-heal",
+    SELF_THROTTLED_WAIT_MS,
+    healUnrecordedVoiceRenewalPayments,
+  );
+  // Re-sends an owner's "reconnect Google Calendar" email that failed.
+  await runSideJob(
+    "calendar-reconnect-notices",
+    SELF_THROTTLED_WAIT_MS,
+    retryGoogleCalendarReconnectNotices,
+  );
+  // Closes a Chat Only signup whose first payment never went through, so the
+  // customer can start over without contacting support.
+  await runSideJob(
+    "chat-only-unpaid-attempts",
+    SELF_THROTTLED_WAIT_MS,
+    sweepUnpaidChatOnlyAttempts,
+  );
   await screening;
   return NextResponse.json(
     { ok: true },
@@ -71,7 +107,9 @@ export async function POST(request: NextRequest) {
 // without a success. These waits keep the whole request well inside that.
 const SMS_RECEIPT_WAIT_MS = 4_000;
 const VOICEMAIL_RETENTION_WAIT_MS = 2_000;
+const AI_REPLY_SWEEP_WAIT_MS = 1_000;
 const BOOKING_WAIT_MS = 10_000;
+const SELF_THROTTLED_WAIT_MS = 500;
 
 const sideJobsInFlight = new Map<string, Promise<void>>();
 
@@ -108,3 +146,7 @@ async function runSideJob(
   ]);
   if (timer) clearTimeout(timer);
 }
+
+// Staff are emailed when this route crashes or keeps answering with a server
+// error (rate-limited; see src/lib/monitoring).
+export const POST = withErrorReporting("internal/voice/maintenance", handlePost);

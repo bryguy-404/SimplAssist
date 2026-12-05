@@ -4,6 +4,7 @@ import {
   getGoogleOAuth2Client,
   withGoogleAuthDeadline,
 } from "@/lib/google/client";
+import { closeGoogleCalendarReconnectNoticeOnDisconnect } from "@/lib/google/reconnectNotice.server";
 import { requireWorkspaceRouteAccess } from "@/lib/customer/workspaceRouteResponse.server";
 
 export async function POST() {
@@ -44,6 +45,12 @@ export async function POST() {
       { status: 503 }
     );
   }
+
+  // The owner chose to disconnect. If Google had already rejected this
+  // connection and the "please reconnect" email has not gone out yet, it must
+  // not go out now. Best-effort and never throws: the disconnect has already
+  // happened and its answer does not depend on this.
+  await closeGoogleCalendarReconnectNoticeOnDisconnect(businessId);
 
   if (accessToken) {
     // Try to revoke the token with Google

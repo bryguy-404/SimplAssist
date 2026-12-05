@@ -135,19 +135,25 @@ describe("sendRegistrationStuckAlertEmail", () => {
     ).resolves.toBe(false);
   });
 
-  it("skips sending when every configured recipient is blank", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    vi.stubEnv("A2P_REVIEW_EMAIL", " , ");
+  it.each([
+    ["blank", " , "],
+    ["empty", ""],
+  ])(
+    "falls back to the support inbox when the configured recipient is %s, instead of going silent",
+    async (_label, configured) => {
+      vi.stubEnv("A2P_REVIEW_EMAIL", configured);
+      vi.stubEnv("SUPPORT_EMAIL", "");
 
-    await expect(
-      sendRegistrationStuckAlertEmail({
-        kind: "blocked",
-        businessId: BUSINESS_ID,
-        resourceLabel: "messaging profile",
-        intentId: INTENT_ID,
-        clearsInMinutes: 3,
-      })
-    ).resolves.toBe(false);
-    expect(mocks.sendBusinessEmail).not.toHaveBeenCalled();
-  });
+      await expect(
+        sendRegistrationStuckAlertEmail({
+          kind: "blocked",
+          businessId: BUSINESS_ID,
+          resourceLabel: "messaging profile",
+          intentId: INTENT_ID,
+          clearsInMinutes: 3,
+        })
+      ).resolves.toBe(true);
+      expect(sentMessage().message.to).toEqual(["support@simplassist.com"]);
+    }
+  );
 });

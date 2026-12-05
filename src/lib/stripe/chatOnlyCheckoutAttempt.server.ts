@@ -222,6 +222,145 @@ export async function expireChatOnlyCheckoutAttempt(args: {
 }
 
 /**
+ * For Stripe's own "Checkout expired" notice. Expires the exact attempt, as
+ * `expireChatOnlyCheckoutAttempt` does. The one difference: an attempt that
+ * holds a subscription cannot expire (the database refuses, because that
+ * subscription has to be proven finished at Stripe first), and that refusal
+ * is reported as "held_by_subscription", with that subscription's id,
+ * instead of an error. Nothing is changed for such an attempt here; the
+ * caller may then try the guarded close, which needs Stripe to report the
+ * subscription itself as finished. Every other refusal throws exactly as
+ * before.
+ */
+export async function expireChatOnlyCheckoutAttemptUnlessSubscribed(args: {
+  businessId: string;
+  attemptId: string;
+  sessionId: string;
+  requestFingerprint: string;
+  sessionExpiresAt: string;
+}): Promise<
+  | { outcome: "expired" }
+  | { outcome: "held_by_subscription"; subscriptionId: string }
+> {
+  const { data, error } = await supabaseAdmin.rpc(
+    "expire_chat_only_checkout_attempt",
+    {
+      p_business_id: args.businessId,
+      p_attempt_id: args.attemptId,
+      p_stripe_checkout_session_id: args.sessionId,
+      p_request_fingerprint: args.requestFingerprint,
+      p_checkout_session_expires_at: args.sessionExpiresAt,
+    },
+  );
+
+  if (error) throwAttemptRpcError("expire", error);
+  if (data === true) return { outcome: "expired" };
+
+  const subscriptionId =
+    data === false ? await subscriptionHoldingAttempt(args) : null;
+  if (subscriptionId !== null) {
+    return { outcome: "held_by_subscription", subscriptionId };
+  }
+  // Same error, same wording, as the plain expiry above.
+  throw new ChatOnlyCheckoutAttemptStateError(
+    "[stripe:chat-checkout] expire did not confirm the exact attempt.",
+  );
+}
+
+/**
+ * Read-only. Answers the subscription id only when the exact attempt this
+ * Checkout Session belongs to is still live and carries one, which is the
+ * one reason the expiry above is refused for an otherwise matching request.
+ * Any doubt (read failure, another session, another request) answers null,
+ * so the caller fails the same way it did before this check existed.
+ */
+async function subscriptionHoldingAttempt(args: {
+  businessId: string;
+  attemptId: string;
+  sessionId: string;
+  requestFingerprint: string;
+  sessionExpiresAt: string;
+}): Promise<string | null> {
+  let data: unknown;
+  let error: unknown;
+  try {
+    ({ data, error } = await supabaseAdmin
+      .from("chat_only_checkout_attempts")
+      .select(
+        "state,stripe_subscription_id,stripe_checkout_session_id,request_fingerprint,checkout_session_expires_at",
+      )
+      .eq("id", args.attemptId)
+      .eq("business_id", args.businessId)
+      .maybeSingle());
+  } catch {
+    return null;
+  }
+
+  if (error || !isRecord(data)) return null;
+
+  const held =
+    (data.state === "creating" || data.state === "open") &&
+    isStripeSubscriptionId(data.stripe_subscription_id) &&
+    (data.stripe_checkout_session_id === null ||
+      data.stripe_checkout_session_id === args.sessionId) &&
+    data.request_fingerprint === args.requestFingerprint &&
+    typeof data.checkout_session_expires_at === "string" &&
+    Date.parse(data.checkout_session_expires_at) ===
+      Date.parse(args.sessionExpiresAt);
+
+  return held ? (data.stripe_subscription_id as string) : null;
+}
+
+/** An open attempt that still holds a subscription id. */
+export type StaleUnpaidChatOnlyAttempt = {
+  businessId: string;
+  attemptId: string;
+  subscriptionId: string;
+};
+
+/**
+ * Read-only. Open attempts that still hold a subscription id and were created
+ * before the given moment, oldest first. This only finds candidates: whether
+ * one may be closed is decided afterwards, by the database decision and by
+ * Stripe. Throws when the read fails.
+ */
+export async function listStaleUnpaidChatOnlyAttempts(args: {
+  createdBefore: string;
+  limit: number;
+}): Promise<StaleUnpaidChatOnlyAttempt[]> {
+  const { data, error } = await supabaseAdmin
+    .from("chat_only_checkout_attempts")
+    .select("id,business_id,stripe_subscription_id")
+    .eq("state", "open")
+    .not("stripe_subscription_id", "is", null)
+    .lt("created_at", args.createdBefore)
+    .order("created_at", { ascending: true })
+    .limit(args.limit);
+
+  if (error) throwAttemptRpcError("list stale unpaid attempts", error);
+  if (!Array.isArray(data)) {
+    throw invalidResponse("list stale unpaid attempts");
+  }
+
+  const attempts: StaleUnpaidChatOnlyAttempt[] = [];
+  for (const row of data as unknown[]) {
+    if (
+      isRecord(row) &&
+      isUuid(row.id) &&
+      isUuid(row.business_id) &&
+      isStripeSubscriptionId(row.stripe_subscription_id)
+    ) {
+      attempts.push({
+        businessId: row.business_id,
+        attemptId: row.id,
+        subscriptionId: row.stripe_subscription_id,
+      });
+    }
+  }
+  return attempts;
+}
+
+/**
  * What the database says about starting another Chat Only Checkout for a
  * business whose earlier subscription has ended (migration
  * 20261204200000_chat_only_resubscribe).
@@ -246,12 +385,16 @@ export type ChatOnlyReacquisitionDecision =
       attemptId: string;
       subscriptionId: string | null;
       customerId: string | null;
+      /** The Checkout Session stored on the attempt, when one was recorded. */
+      sessionId: string | null;
     }
   | {
       decision: "retirement_required";
       attemptId: string;
       subscriptionId: string;
       customerId: string;
+      /** The Checkout Session stored on the attempt, when one was recorded. */
+      sessionId: string | null;
     }
   | { decision: "unavailable"; reason: string };
 
@@ -306,6 +449,13 @@ export async function readChatOnlyReacquisitionDecision(
 
   const subscriptionId = data.stripe_subscription_id ?? null;
   const customerId = data.stripe_customer_id ?? null;
+  const sessionId = data.stripe_checkout_session_id ?? null;
+
+  // The stored Checkout Session id is evidence used to close an attempt, so a
+  // value that is not a Checkout Session id is not accepted as an answer.
+  if (sessionId !== null && !isStripeSessionId(sessionId)) {
+    return { decision: "unavailable", reason: "invalid_response" };
+  }
 
   if (
     data.decision === "resume_live" &&
@@ -320,6 +470,7 @@ export async function readChatOnlyReacquisitionDecision(
       attemptId: data.attempt_id,
       subscriptionId,
       customerId,
+      sessionId,
     };
   }
 
@@ -335,6 +486,7 @@ export async function readChatOnlyReacquisitionDecision(
       attemptId: data.attempt_id,
       subscriptionId,
       customerId,
+      sessionId,
     };
   }
 

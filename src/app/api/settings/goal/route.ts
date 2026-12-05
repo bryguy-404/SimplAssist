@@ -6,6 +6,11 @@ import {
   buildPrimaryGoalUpdate,
   type PrimaryGoalUpdate,
 } from "@/lib/goals/primaryGoal";
+import {
+  isSignupLinkTooLong,
+  signupLinkTooLongMessage,
+} from "@/lib/messaging/registration/signupLinkLimit";
+import { resolveSignupLinkLimitScope } from "@/lib/messaging/registration/signupLinkLimit.server";
 import { hasCarrierRejection } from "@/lib/onboarding/rejectionGuidance";
 import {
   SETTINGS_REGISTRATION_STATE_COLUMNS,
@@ -31,9 +36,11 @@ const GoalSettingsUpdateSchema = z.discriminatedUnion("primary_goal", [
 ]);
 
 type GoalSettingsState = SettingsRegistrationState &
-  Pick<Business, "primary_goal">;
+  Pick<Business, "primary_goal" | "goal_url" | "name">;
 
-const GOAL_SETTINGS_STATE_COLUMNS = `${SETTINGS_REGISTRATION_STATE_COLUMNS}, primary_goal`;
+const GOAL_SETTINGS_STATE_COLUMNS = `${SETTINGS_REGISTRATION_STATE_COLUMNS}, primary_goal, goal_url, name`;
+
+const GOAL_URL_TOO_LONG_CODE = "goal_url_too_long";
 
 async function loadGoalSettingsState(businessId: string, ownerId: string) {
   try {
@@ -79,6 +86,34 @@ function rejectedCarrierFilingChangeIsLocked(
     hasCarrierRejection(current.brand_status, current.campaign_status) &&
     (current.primary_goal === "signup" || requested.primary_goal === "signup")
   );
+}
+
+/**
+ * The website link is filed with carriers inside one 255-character sample
+ * next to the business name. A link that could never be filed is refused
+ * while it is still easy to change, instead of after payment and brand
+ * approval.
+ *
+ * This is only the cheap half of the check: whether the new link is one the
+ * limit could reject. Two cases are left alone: a campaign that is already
+ * filed is not filed again, and re-saving the link that is already stored is
+ * not a new problem. Whether the limit applies to this business at all (a
+ * Chat Only business files no campaign) is asked separately, and only when
+ * this returns true, so an ordinary save never waits on billing.
+ */
+function signupLinkExceedsCarrierLimit(
+  current: GoalSettingsState,
+  requested: PrimaryGoalUpdate
+): boolean {
+  if (requested.primary_goal !== "signup") return false;
+  if (current.campaign_status !== null) return false;
+  if (
+    current.primary_goal === "signup" &&
+    current.goal_url === requested.goal_url
+  ) {
+    return false;
+  }
+  return isSignupLinkTooLong(current.name, requested.goal_url);
 }
 
 export async function POST(request: NextRequest) {
@@ -133,6 +168,25 @@ export async function POST(request: NextRequest) {
     rejectedCarrierFilingChangeIsLocked(current, update)
   ) {
     return settingsRegistrationLockedResponse(GOAL_SIGNUP_LOCK_COPY);
+  }
+
+  if (signupLinkExceedsCarrierLimit(current, update)) {
+    const limitScope = await resolveSignupLinkLimitScope(businessId);
+    if (limitScope === "unknown") {
+      console.error(
+        `[settings:goal] Could not tell whether the link limit applies to business ${businessId}`
+      );
+      return registrationStateUnavailableResponse();
+    }
+    if (limitScope === "applies") {
+      return NextResponse.json(
+        {
+          error: signupLinkTooLongMessage(current.name),
+          code: GOAL_URL_TOO_LONG_CODE,
+        },
+        { status: 400 }
+      );
+    }
   }
 
   // A book update intentionally omits goal_url so switching away from signup

@@ -18,6 +18,7 @@ import {
   isBookingOperationalStateError,
 } from "@/lib/google/bookingOperational.server";
 import { isOperationalControlsResolutionError } from "@/lib/account/operationalControls.server";
+import { googleCalendarNeedsReconnect } from "@/lib/google/reconnectNotice.server";
 
 const BOOKING_REQUEST_LIST_LIMIT = 200;
 
@@ -59,7 +60,7 @@ export default async function CalendarPage() {
   ] = await Promise.all([
     supabase
       .from("google_calendar_tokens")
-      .select("google_email")
+      .select("google_email,credential_version")
       .eq("business_id", business.id)
       .single(),
     supabase
@@ -80,6 +81,16 @@ export default async function CalendarPage() {
       .eq("business_id", business.id)
       .eq("status", "new"),
   ]);
+
+  // A connection Google has rejected can still be on file. It is not a working
+  // connection, so this page must not present it as one (same check Settings
+  // uses).
+  const calendarNeedsReconnect = calendarToken
+    ? await googleCalendarNeedsReconnect(
+        business.id,
+        calendarToken.credential_version
+      )
+    : false;
 
   const requestListError = bookingRequestListResult.error;
   const requestCountError = bookingRequestCountResult.error;
@@ -153,6 +164,7 @@ export default async function CalendarPage() {
               connectedEmail={calendarToken.google_email ?? null}
               isConnected
               canConnect={false}
+              needsReconnect={calendarNeedsReconnect}
             />
           </div>
         )}
@@ -184,8 +196,20 @@ export default async function CalendarPage() {
           />
         </div>
       )}
+      {calendarToken && calendarNeedsReconnect && (
+        <div className="rounded-2xl border border-[#ece4d8] bg-white p-5 dark:border-white/[0.10] dark:bg-white/[0.04]">
+          <GoogleCalendarConnect
+            businessId={business.id}
+            connectedEmail={calendarToken.google_email ?? null}
+            isConnected
+            canConnect={true}
+            needsReconnect
+          />
+        </div>
+      )}
       <CalendarView
-        isConnected={!!calendarToken}
+        isConnected={!!calendarToken && !calendarNeedsReconnect}
+        needsReconnect={calendarNeedsReconnect}
         googleEmail={calendarToken?.google_email ?? null}
         eventCreationState={eventCreationState}
       />

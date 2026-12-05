@@ -65,7 +65,49 @@ const preparations = new VoicePreparations(
 let draining = false;
 let readyAt = 0;
 let probing = false;
+// Phone streams that are connecting: every one of them, and separately the
+// ones whose session is already known (the stream's credential has been
+// checked). Until that check finishes a stream is anonymous.
 let pendingUpgrades = 0;
+const connectingSessions = new Set<string>();
+/**
+ * Every line that is spoken for, each counted once: calls in progress, calls
+ * being prepared and calls still connecting. Admission refuses a new call on
+ * this number, so /ready reports this number too. Reporting only calls in
+ * progress made a full worker look like it had room.
+ *
+ * A prepared call that has started connecting is ONE line, not two. It is
+ * both "being prepared" and "connecting" until the stream takes the prepared
+ * connection over, and adding the two lists together counted it twice, which
+ * made three busy lines look like four.
+ *
+ * - A connecting stream whose session is known is matched to its own
+ *   preparation by id.
+ * - A connecting stream that is still anonymous is taken to belong to a
+ *   prepared call that has no stream yet, if there is one, because that is
+ *   what a prepared call's stream looks like for the few milliseconds its
+ *   credential check takes. If it turns out to be an unrelated call, the
+ *   count is one short until that check finishes, and then corrects itself.
+ */
+function occupiedLines() {
+  let connectingOnly = 0;
+  let preparedAndConnecting = 0;
+  for (const id of Array.from(connectingSessions)) {
+    if (preparations.has(id)) preparedAndConnecting++;
+    else connectingOnly++;
+  }
+  const anonymous = Math.max(0, pendingUpgrades - connectingSessions.size);
+  const preparedWithoutStream = Math.max(
+    0,
+    preparations.size - preparedAndConnecting,
+  );
+  return (
+    calls.size +
+    preparations.size +
+    connectingOnly +
+    Math.max(0, anonymous - preparedWithoutStream)
+  );
+}
 let maintenanceBusy = false;
 let maintenanceHealthyAt = 0;
 
@@ -155,7 +197,7 @@ const server = createServer((req, res) => {
           throw new Error("invalid_id");
         if (
           !preparations.has(input.sessionId) &&
-          calls.size + preparations.size + pendingUpgrades >= 4
+          occupiedLines() >= 4
         ) {
           res.writeHead(503).end();
           return;
@@ -185,7 +227,7 @@ const server = createServer((req, res) => {
       ready,
       profile,
       model: VOICE_MODEL,
-      activeCalls: calls.size,
+      activeCalls: occupiedLines(),
       actionProtocol: actionClient ? 1 : 0,
       bookingProtocol: actionClient ? 1 : 0,
       commercialProtocol: 2,
@@ -222,11 +264,18 @@ server.on("upgrade", (req, socket, head) => {
     return;
   }
   pendingUpgrades++;
+  let identifiedAs: string | null = null;
   void consumeStreamToken(db, token)
     .then(async (session) => {
       if (!session || draining || socket.destroyed) {
         socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
         return;
+      }
+      // From here the stream is known to be this session's, so it can be
+      // matched to that session's preparation instead of counted beside it.
+      if (!connectingSessions.has(session.id)) {
+        connectingSessions.add(session.id);
+        identifiedAs = session.id;
       }
       const { data: business, error: businessError } = await db
         .from("businesses")
@@ -309,6 +358,7 @@ server.on("upgrade", (req, socket, head) => {
     .catch(() => socket.end("HTTP/1.1 503 Service Unavailable\r\n\r\n"))
     .finally(() => {
       pendingUpgrades--;
+      if (identifiedAs) connectingSessions.delete(identifiedAs);
     });
 });
 

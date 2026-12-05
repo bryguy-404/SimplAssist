@@ -14,6 +14,7 @@ vi.mock("./client", () => ({ stripe: { subscriptions: { retrieve: mocks.retrieve
   subscriptionSchedules: { create: mocks.createSchedule, retrieve: mocks.retrieveSchedule, update: mocks.updateSchedule, release: mocks.releaseSchedule } } }));
 import { confirmSmsPlanChange, createSmsCheckout, previewSmsPlanChange, smsSubscriptionFingerprint, synchronizeSmsBillingOperation,
   preserveSmsSchedulePhase, readSmsBillingChange, bindSmsCheckoutSession, cancelSmsBillingOperation,
+  finishSmsDowngrade, releaseFinishedSmsDowngradeSchedule,
   type SmsBillingOperation } from "./smsBilling.server";
 const business = "10000000-0000-4000-8000-000000000001", ownerId = "20000000-0000-4000-8000-000000000002", operationId = "30000000-0000-4000-8000-000000000003";
 const now = Date.parse("2026-09-17T12:00:00.000Z") / 1000, start = now - 15 * 86400, end = now + 15 * 86400;
@@ -524,5 +525,90 @@ describe("replacing an abandoned SMS Checkout", () => {
       expect(ledger).toHaveLength(1);
       expect(mocks.createCheckout).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe("releasing the schedule of a downgrade that already took effect", () => {
+  const scheduleId = "sub_sched_done";
+  // The downgrade from Pro to Text + Chat renewed at `start`; Stripe keeps the
+  // two-phase schedule attached for the month of its second phase.
+  const finishedSchedule = (overrides: Record<string, unknown> = {}) => ({ id: scheduleId, status: "active", subscription: "sub_owner",
+    metadata: { business_id: business, sms_billing_operation_id: operationId },
+    current_phase: { start_date: start, end_date: end },
+    phases: [{ start_date: start - 30 * 86400, end_date: start, items: [{ price: "price_full", quantity: 1 }] },
+      { start_date: start, end_date: end, items: [{ price: "price_sms_and_chat", quantity: 1 }] }], ...overrides });
+  const downgrade = (overrides: Partial<SmsBillingOperation> = {}) => fixtureOperation({ kind: "downgrade", state: "scheduled", target_plan: "sms_and_chat",
+    target_price_id: "price_sms_and_chat", source_plan: "full", schedule_id: scheduleId, source_period_end: new Date(start * 1000).toISOString(), ...overrides });
+  beforeEach(() => {
+    sub.schedule = scheduleId; sub.metadata.sms_billing_operation_id = operationId;
+    op = downgrade();
+    mocks.retrieveSchedule.mockImplementation(async () => finishedSchedule());
+    mocks.releaseSchedule.mockImplementation(async () => { sub.schedule = null; return {}; });
+  });
+  const completed = () => mocks.rpc.mock.calls.filter(([name]) => name === "complete_sms_billing_downgrade");
+
+  it("completes the downgrade and then detaches its finished schedule exactly once", async () => {
+    await finishSmsDowngrade(sub);
+    expect(completed()).toHaveLength(1);
+    expect(mocks.releaseSchedule).toHaveBeenCalledTimes(1);
+    expect(mocks.releaseSchedule).toHaveBeenCalledWith(scheduleId, {}, { idempotencyKey: `sms-release-applied:${operationId}` });
+    await finishSmsDowngrade(sub);
+    expect(mocks.releaseSchedule).toHaveBeenCalledTimes(1);
+  });
+  it("heals a downgrade that was already recorded as applied without completing it twice", async () => {
+    op = downgrade({ state: "applied" });
+    await finishSmsDowngrade(sub);
+    expect(completed()).toHaveLength(0);
+    expect(mocks.releaseSchedule).toHaveBeenCalledTimes(1);
+  });
+  it("never touches the schedule while the lower price is not live yet", async () => {
+    sub.items.data[0].price = approvedPrice() as Stripe.Price;
+    await finishSmsDowngrade(sub);
+    expect(completed()).toHaveLength(0);
+    expect(mocks.retrieveSchedule).not.toHaveBeenCalled(); expect(mocks.releaseSchedule).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["Stripe still shows the schedule in its first phase", () => mocks.retrieveSchedule.mockImplementation(async () => finishedSchedule({ current_phase: { start_date: start - 30 * 86400, end_date: start } }))],
+    ["the schedule is no longer active", () => mocks.retrieveSchedule.mockImplementation(async () => finishedSchedule({ status: "released", current_phase: null }))],
+    ["the schedule belongs to another subscription", () => mocks.retrieveSchedule.mockImplementation(async () => finishedSchedule({ subscription: "sub_other" }))],
+    ["the schedule was not created by this operation", () => mocks.retrieveSchedule.mockImplementation(async () => finishedSchedule({ metadata: { business_id: business } }))],
+    ["the final phase is not the downgraded price", () => mocks.retrieveSchedule.mockImplementation(async () => finishedSchedule({ phases: [finishedSchedule().phases[0], { start_date: start, end_date: end, items: [{ price: "price_sms_only", quantity: 1 }] }] }))],
+    ["a later phase is still to come", () => mocks.retrieveSchedule.mockImplementation(async () => finishedSchedule({ phases: [...finishedSchedule().phases, { start_date: end, end_date: end + 30 * 86400, items: [{ price: "price_sms_and_chat", quantity: 1 }] }] }))],
+  ])("leaves the schedule alone when %s", async (_label, arrange) => {
+    arrange();
+    expect(await releaseFinishedSmsDowngradeSchedule(sub)).toBe(sub);
+    expect(mocks.releaseSchedule).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["a different schedule is attached", () => { sub.schedule = "sub_sched_other"; }],
+    ["the operation is not a downgrade", () => { op = downgrade({ kind: "upgrade" }); }],
+    ["the downgrade was cancelled", () => { op = downgrade({ state: "expired" }); }],
+    ["the operation belongs to another business", () => { op = downgrade({ business_id: "10000000-0000-4000-8000-000000000009" }); }],
+    ["the operation was for another subscription", () => { op = downgrade({ expected_subscription_id: "sub_other" }); }],
+    ["the subscription carries no operation marker", () => { delete sub.metadata.sms_billing_operation_id; }],
+  ])("does not even read the schedule when %s", async (_label, arrange) => {
+    arrange();
+    expect(await releaseFinishedSmsDowngradeSchedule(sub)).toBe(sub);
+    expect(mocks.retrieveSchedule).not.toHaveBeenCalled(); expect(mocks.releaseSchedule).not.toHaveBeenCalled();
+  });
+  it("logs and carries on when Stripe refuses the release, so the subscription sync never fails", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.releaseSchedule.mockRejectedValue(new Error("schedule already released"));
+    await expect(finishSmsDowngrade(sub)).resolves.toBeUndefined();
+    expect(completed()).toHaveLength(1);
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining("finished downgrade schedule was not released"), expect.objectContaining({ scheduleId, operationId }));
+    logged.mockRestore();
+  });
+  it("lets the owner change plans again straight after a downgrade took effect", async () => {
+    op = downgrade({ state: "applied" });
+    await previewSmsPlanChange(business, ownerId, "full");
+    expect(mocks.releaseSchedule).toHaveBeenCalledTimes(1);
+    expect(mocks.rpc.mock.calls.some(([name, args]) => name === "acquire_sms_billing_operation" && args.p_request?.kind === "upgrade")).toBe(true);
+  });
+  it("still refuses a plan change while a schedule that is not a finished downgrade is attached", async () => {
+    mocks.retrieveSchedule.mockImplementation(async () => finishedSchedule({ current_phase: { start_date: start - 30 * 86400, end_date: start } }));
+    await expect(previewSmsPlanChange(business, ownerId, "full")).rejects.toThrow("sms_billing_existing_subscription");
+    expect(mocks.releaseSchedule).not.toHaveBeenCalled();
+    expect(mocks.rpc.mock.calls.some(([name]) => name === "acquire_sms_billing_operation")).toBe(false);
   });
 });

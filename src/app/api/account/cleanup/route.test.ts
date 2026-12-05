@@ -11,6 +11,10 @@ const mocks = vi.hoisted(() => ({
   purgeOAuthAttempts: vi.fn(),
   graceEq: vi.fn(),
   graceIn: vi.fn(),
+  storageFrom: vi.fn(),
+  storageList: vi.fn(),
+  storageRemove: vi.fn(),
+  businessIn: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -19,6 +23,7 @@ vi.mock("@/lib/supabase/admin", () => ({
     from: mocks.from,
     rpc: mocks.rpc,
     auth: { admin: { deleteUser: mocks.deleteUser } },
+    storage: { from: mocks.storageFrom },
   },
 }));
 vi.mock("@/lib/stripe/accountDeletionReconciler", () => ({
@@ -53,7 +58,17 @@ type SetupOptions = {
   cleanupError?: { message: string } | null;
   completed?: unknown;
   completionError?: { message: string } | null;
+  /** Businesses the database offers to the stored-logo sweep. */
+  logoFolderIds?: string[];
+  logoListingError?: { message: string } | null;
 };
+
+const LOGO_LISTING_RPC = "list_scrubbed_business_logo_folders";
+
+/** RPCs that act on an account, i.e. everything except the logo listing. */
+function accountRpcCalls() {
+  return mocks.rpc.mock.calls.filter(([name]) => name !== LOGO_LISTING_RPC);
+}
 
 function cancelAction(
   status: "pending" | "applied" | "blocked" = "pending",
@@ -101,6 +116,8 @@ function installDatabase(options: SetupOptions = {}) {
               error: options.queryError ?? null,
             }),
           }),
+          // Tombstone lookup made by the stored-logo sweep.
+          in: mocks.businessIn,
         }),
         update: vi.fn().mockReturnValue({
           eq: vi.fn().mockReturnValue({
@@ -161,8 +178,51 @@ function installDatabase(options: SetupOptions = {}) {
         error: options.completionError ?? null,
       };
     }
+    if (name === LOGO_LISTING_RPC) {
+      return options.logoListingError
+        ? { data: null, error: options.logoListingError }
+        : {
+            data: (options.logoFolderIds ?? []).map((business_id) => ({
+              business_id,
+            })),
+            error: null,
+          };
+    }
     throw new Error(`Unexpected RPC ${name}`);
   });
+}
+
+type StoredEntry = { name: string; id: string | null };
+
+/** In-memory `widget-logos` bucket: folder path -> entries. */
+function installLogoStorage(folders: Record<string, StoredEntry[]> = {}) {
+  const bucket = new Map(
+    Object.entries(folders).map(([path, entries]) => [path, [...entries]]),
+  );
+  mocks.storageList.mockImplementation(async (path: string) => ({
+    data: [...(bucket.get(path) ?? [])],
+    error: null,
+  }));
+  mocks.storageRemove.mockImplementation(async (paths: string[]) => {
+    for (const path of paths) {
+      const slash = path.lastIndexOf("/");
+      const folder = path.slice(0, slash);
+      const name = path.slice(slash + 1);
+      const remaining = (bucket.get(folder) ?? []).filter(
+        (entry) => entry.name !== name,
+      );
+      bucket.set(folder, remaining);
+      // An emptied business folder no longer shows up in the bucket root.
+      if (remaining.length === 0 && !folder.includes("/")) {
+        bucket.set(
+          "",
+          (bucket.get("") ?? []).filter((entry) => entry.name !== folder),
+        );
+      }
+    }
+    return { data: paths.map((name) => ({ name })), error: null };
+  });
+  return bucket;
 }
 
 function request(token = "cron-test-secret") {
@@ -190,6 +250,12 @@ beforeEach(() => {
     deferred: 0,
   });
   mocks.purgeOAuthAttempts.mockResolvedValue(undefined);
+  mocks.storageFrom.mockReturnValue({
+    list: mocks.storageList,
+    remove: mocks.storageRemove,
+  });
+  installLogoStorage();
+  mocks.businessIn.mockResolvedValue({ data: [], error: null });
 });
 
 afterEach(() => {
@@ -206,6 +272,60 @@ describe("POST /api/account/cleanup", () => {
     expect(mocks.reconcileProvider).not.toHaveBeenCalled();
     expect(mocks.reconcileBookings).not.toHaveBeenCalled();
     expect(mocks.purgeOAuthAttempts).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a same-length wrong token", "cron-test-secreT"],
+    ["a longer token", "cron-test-secret-and-more"],
+    ["an empty token", ""],
+  ])("rejects %s before any work", async (_label, token) => {
+    const response = await cleanupAccounts(request(token));
+
+    expect(response.status).toBe(401);
+    expect(mocks.from).not.toHaveBeenCalled();
+    expect(mocks.storageFrom).not.toHaveBeenCalled();
+    expect(mocks.purgeOAuthAttempts).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["wrong scheme", "bearer cron-test-secret"],
+    ["no scheme", "cron-test-secret"],
+    ["extra whitespace", "Bearer  cron-test-secret"],
+  ])("rejects a %s authorization header", async (_label, authorization) => {
+    const response = await cleanupAccounts(
+      new NextRequest("http://localhost/api/account/cleanup", {
+        method: "POST",
+        headers: { authorization },
+      }),
+    );
+
+    expect(response.status).toBe(401);
+    expect(mocks.from).not.toHaveBeenCalled();
+  });
+
+  it("rejects a request with no authorization header", async () => {
+    const response = await cleanupAccounts(
+      new NextRequest("http://localhost/api/account/cleanup", {
+        method: "POST",
+      }),
+    );
+
+    expect(response.status).toBe(401);
+    expect(mocks.from).not.toHaveBeenCalled();
+  });
+
+  it("never authorizes while the cron secret is unset", async () => {
+    vi.stubEnv("CRON_SECRET", "");
+
+    const response = await cleanupAccounts(
+      new NextRequest("http://localhost/api/account/cleanup", {
+        method: "POST",
+        headers: { authorization: "Bearer " },
+      }),
+    );
+
+    expect(response.status).toBe(401);
+    expect(mocks.from).not.toHaveBeenCalled();
   });
 
   it("purges expired private OAuth attempts on an authorized heartbeat", async () => {
@@ -329,7 +449,7 @@ describe("POST /api/account/cleanup", () => {
       "pending",
       "blocked",
     ]);
-    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(accountRpcCalls()).toEqual([]);
     expect(mocks.deleteUser).not.toHaveBeenCalled();
   });
 
@@ -565,7 +685,7 @@ describe("POST /api/account/cleanup", () => {
       failed_count: 0,
       failed_ids: [],
     });
-    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(accountRpcCalls()).toEqual([]);
     expect(mocks.reconcile).not.toHaveBeenCalled();
   });
 
@@ -589,5 +709,302 @@ describe("POST /api/account/cleanup", () => {
     });
     expect(mocks.reconcile).not.toHaveBeenCalled();
     expect(mocks.deleteUser).not.toHaveBeenCalled();
+  });
+
+  describe("stored logo files", () => {
+    const LIVE_ID = "00000000-0000-4000-8000-000000000002";
+    const OLD_TOMBSTONE_ID = "00000000-0000-4000-8000-000000000003";
+
+    it("removes the business's logo files after the scrub and before auth deletion", async () => {
+      installDatabase({ action: null });
+      const bucket = installLogoStorage({
+        [BUSINESS_ID]: [
+          { name: "logo.png", id: "file-1" },
+          { name: "logo.svg", id: "file-2" },
+        ],
+      });
+
+      const response = await cleanupAccounts(request());
+
+      await expect(response.json()).resolves.toMatchObject({
+        success: true,
+        deleted_count: 1,
+      });
+      expect(mocks.storageFrom).toHaveBeenCalledWith("widget-logos");
+      expect(mocks.storageRemove).toHaveBeenCalledWith([
+        `${BUSINESS_ID}/logo.png`,
+        `${BUSINESS_ID}/logo.svg`,
+      ]);
+      expect(bucket.get(BUSINESS_ID)).toEqual([]);
+
+      const scrubIndex = mocks.rpc.mock.calls.findIndex(
+        ([name]) => name === "cleanup_expired_business",
+      );
+      expect(mocks.rpc.mock.invocationCallOrder[scrubIndex]).toBeLessThan(
+        mocks.storageRemove.mock.invocationCallOrder[0],
+      );
+      expect(mocks.storageRemove.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.deleteUser.mock.invocationCallOrder[0],
+      );
+    });
+
+    it("does nothing for a business that never uploaded a logo", async () => {
+      installDatabase({ action: null });
+
+      const response = await cleanupAccounts(request());
+
+      await expect(response.json()).resolves.toMatchObject({
+        success: true,
+        deleted_count: 1,
+        logo_cleanup: { businesses: 0, removed: 0, failed: 0, incomplete: false },
+      });
+      expect(mocks.storageList).toHaveBeenCalledWith(
+        BUSINESS_ID,
+        expect.anything(),
+      );
+      expect(mocks.storageRemove).not.toHaveBeenCalled();
+    });
+
+    it("never touches logo files when the scrub did not happen", async () => {
+      installDatabase({ cleanupError: { message: "poisoned rollback" } });
+      installLogoStorage({
+        [BUSINESS_ID]: [{ name: "logo.png", id: "file-1" }],
+      });
+
+      await cleanupAccounts(request());
+
+      expect(mocks.storageList).not.toHaveBeenCalledWith(
+        BUSINESS_ID,
+        expect.anything(),
+      );
+      expect(mocks.storageRemove).not.toHaveBeenCalled();
+    });
+
+    it("never touches logo files of a business another run has claimed", async () => {
+      installDatabase({ claimed: [] });
+      installLogoStorage({
+        [BUSINESS_ID]: [{ name: "logo.png", id: "file-1" }],
+      });
+
+      await cleanupAccounts(request());
+
+      expect(mocks.storageRemove).not.toHaveBeenCalled();
+    });
+
+    it("completes the account even when logo removal fails", async () => {
+      installDatabase({ action: null });
+      mocks.storageList.mockResolvedValue({
+        data: null,
+        error: { message: "storage offline: private detail" },
+      });
+
+      const response = await cleanupAccounts(request());
+
+      await expect(response.json()).resolves.toMatchObject({
+        success: true,
+        deleted_count: 1,
+        failed_count: 0,
+        failed_ids: [],
+      });
+      expect(mocks.deleteUser).toHaveBeenCalledWith(AUTH_USER_ID);
+      expect(mocks.rpc).toHaveBeenCalledWith(
+        "complete_expired_business_cleanup",
+        expect.anything(),
+      );
+      expect(console.error).toHaveBeenCalledWith(
+        `[cleanup] Logo removal failed for business ${BUSINESS_ID}: list failed`,
+      );
+      expect(console.error).not.toHaveBeenCalledWith(
+        expect.stringContaining("private detail"),
+      );
+    });
+
+    // What the closing sweep is really offered right after a failed removal:
+    // the business that was just scrubbed and still has its files.
+    const justScrubbedRow = {
+      id: BUSINESS_ID,
+      name: "[deleted]",
+      owner_id: null,
+      deleted_at: "2026-08-01T00:00:00.000Z",
+      cleanup_pii_scrubbed_at: "2026-12-04T00:00:00.000Z",
+    };
+
+    it("completes the account even when the storage client throws", async () => {
+      installDatabase({ action: null, logoFolderIds: [BUSINESS_ID] });
+      mocks.businessIn.mockResolvedValue({ data: [justScrubbedRow], error: null });
+      mocks.storageFrom.mockImplementation(() => {
+        throw new Error("storage client unavailable");
+      });
+
+      const response = await cleanupAccounts(request());
+
+      await expect(response.json()).resolves.toMatchObject({
+        success: true,
+        deleted_count: 1,
+        logo_cleanup: { incomplete: true },
+      });
+    });
+
+    it("does not wait on a storage service that never answers", async () => {
+      vi.useFakeTimers();
+      try {
+        installDatabase({ action: null, logoFolderIds: [BUSINESS_ID] });
+        mocks.businessIn.mockResolvedValue({
+          data: [justScrubbedRow],
+          error: null,
+        });
+        mocks.storageList.mockReturnValue(new Promise(() => undefined));
+
+        const responsePromise = cleanupAccounts(request());
+        await vi.advanceTimersByTimeAsync(3_000);
+        await vi.advanceTimersByTimeAsync(4_000);
+
+        const response = await responsePromise;
+        await expect(response.json()).resolves.toMatchObject({
+          success: true,
+          deleted_count: 1,
+          logo_cleanup: { incomplete: true },
+        });
+        expect(console.error).toHaveBeenCalledWith(
+          `[cleanup] Logo removal failed for business ${BUSINESS_ID}: timed out`,
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    const oldTombstoneRow = {
+      id: OLD_TOMBSTONE_ID,
+      name: "[deleted]",
+      owner_id: null,
+      deleted_at: "2026-08-01T00:00:00.000Z",
+      cleanup_pii_scrubbed_at: "2026-10-01T00:00:00.000Z",
+    };
+
+    it("sweeps logos left by earlier permanent deletions and leaves every other folder alone", async () => {
+      installDatabase({
+        expiredBusinesses: [],
+        logoFolderIds: [OLD_TOMBSTONE_ID],
+      });
+      const bucket = installLogoStorage({
+        [OLD_TOMBSTONE_ID]: [{ name: "logo.png", id: "file-1" }],
+        [LIVE_ID]: [{ name: "logo.png", id: "file-2" }],
+        [BUSINESS_ID]: [{ name: "logo.png", id: "file-3" }],
+        "not-a-business": [{ name: "logo.png", id: "file-4" }],
+      });
+      mocks.businessIn.mockResolvedValue({
+        data: [oldTombstoneRow],
+        error: null,
+      });
+
+      const response = await cleanupAccounts(request());
+
+      await expect(response.json()).resolves.toMatchObject({
+        success: true,
+        logo_cleanup: { businesses: 1, removed: 1, failed: 0, incomplete: false },
+      });
+      expect(mocks.rpc).toHaveBeenCalledWith(LOGO_LISTING_RPC, { p_limit: 200 });
+      expect(mocks.businessIn).toHaveBeenCalledWith("id", [OLD_TOMBSTONE_ID]);
+      expect(mocks.storageRemove).toHaveBeenCalledTimes(1);
+      expect(mocks.storageRemove).toHaveBeenCalledWith([
+        `${OLD_TOMBSTONE_ID}/logo.png`,
+      ]);
+      expect(bucket.get(LIVE_ID)).toHaveLength(1);
+      expect(bucket.get(BUSINESS_ID)).toHaveLength(1);
+      expect(bucket.get("not-a-business")).toHaveLength(1);
+      expect(console.error).not.toHaveBeenCalledWith(
+        "[cleanup] Stored logo sweep did not finish",
+        expect.anything(),
+      );
+    });
+
+    it("does not trust the listing alone: a folder is left when its business reads as live or in its grace period", async () => {
+      installDatabase({
+        expiredBusinesses: [],
+        logoFolderIds: [OLD_TOMBSTONE_ID, LIVE_ID, BUSINESS_ID],
+      });
+      const bucket = installLogoStorage({
+        [OLD_TOMBSTONE_ID]: [{ name: "logo.png", id: "file-1" }],
+        [LIVE_ID]: [{ name: "logo.png", id: "file-2" }],
+        [BUSINESS_ID]: [{ name: "logo.png", id: "file-3" }],
+      });
+      mocks.businessIn.mockResolvedValue({
+        data: [
+          oldTombstoneRow,
+          {
+            id: LIVE_ID,
+            name: "Live business",
+            owner_id: AUTH_USER_ID,
+            deleted_at: null,
+            cleanup_pii_scrubbed_at: null,
+          },
+          // Deleted but still inside its grace period: owner still set.
+          {
+            id: BUSINESS_ID,
+            name: "Grace business",
+            owner_id: AUTH_USER_ID,
+            deleted_at: "2026-11-20T00:00:00.000Z",
+            cleanup_pii_scrubbed_at: null,
+          },
+        ],
+        error: null,
+      });
+
+      const response = await cleanupAccounts(request());
+
+      await expect(response.json()).resolves.toMatchObject({
+        success: true,
+        logo_cleanup: { businesses: 1, removed: 1, failed: 0, incomplete: true },
+      });
+      expect(mocks.storageRemove).toHaveBeenCalledTimes(1);
+      expect(bucket.get(OLD_TOMBSTONE_ID)).toEqual([]);
+      expect(bucket.get(LIVE_ID)).toHaveLength(1);
+      expect(bucket.get(BUSINESS_ID)).toHaveLength(1);
+      expect(console.error).toHaveBeenCalledWith(
+        "[cleanup] Stored logo sweep did not finish",
+        expect.objectContaining({ incomplete: true }),
+      );
+    });
+
+    it("removes nothing in the sweep when the business lookup fails", async () => {
+      installDatabase({
+        expiredBusinesses: [],
+        logoFolderIds: [OLD_TOMBSTONE_ID],
+      });
+      installLogoStorage({
+        [OLD_TOMBSTONE_ID]: [{ name: "logo.png", id: "file-1" }],
+      });
+      mocks.businessIn.mockResolvedValue({
+        data: null,
+        error: { message: "database unavailable" },
+      });
+
+      const response = await cleanupAccounts(request());
+
+      await expect(response.json()).resolves.toMatchObject({
+        success: true,
+        logo_cleanup: { businesses: 0, removed: 0, incomplete: true },
+      });
+      expect(mocks.storageRemove).not.toHaveBeenCalled();
+    });
+
+    it("removes nothing in the sweep, and still reports the accounts as done, when the listing fails", async () => {
+      installDatabase({
+        expiredBusinesses: [],
+        logoListingError: { message: "function unavailable" },
+      });
+      installLogoStorage({
+        [OLD_TOMBSTONE_ID]: [{ name: "logo.png", id: "file-1" }],
+      });
+
+      const response = await cleanupAccounts(request());
+
+      await expect(response.json()).resolves.toMatchObject({
+        success: true,
+        logo_cleanup: { businesses: 0, removed: 0, failed: 1, incomplete: true },
+      });
+      expect(mocks.businessIn).not.toHaveBeenCalled();
+      expect(mocks.storageFrom).not.toHaveBeenCalled();
+    });
   });
 });

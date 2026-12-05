@@ -1,7 +1,7 @@
 import "server-only";
 
-import { SUPPORT_EMAIL } from "@/lib/support/constants";
 import { resolveBusinessEmailBrand } from "./businessEmailBrand.server";
+import { internalAlertRecipients } from "./internalAlertRecipients";
 import { sendBusinessEmail } from "./sender";
 
 /**
@@ -21,16 +21,6 @@ export type VoiceLinesFullAlertInput = {
   observedAt: Date;
 };
 
-function alertRecipients(): string[] {
-  // `||`, not `??`: a variable set to an empty string must not silence this.
-  const configured =
-    process.env.A2P_REVIEW_EMAIL || process.env.SUPPORT_EMAIL || SUPPORT_EMAIL;
-  return configured
-    .split(",")
-    .map((email) => email.trim().toLowerCase())
-    .filter(Boolean);
-}
-
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, "&amp;")
@@ -43,7 +33,7 @@ function escapeHtml(value: string): string {
 export async function sendVoiceLinesFullAlertEmail(
   input: VoiceLinesFullAlertInput
 ): Promise<boolean> {
-  const recipients = alertRecipients();
+  const recipients = internalAlertRecipients();
   if (recipients.length === 0) {
     console.warn("[email:voiceLinesFull] no recipients configured, skipping");
     return false;

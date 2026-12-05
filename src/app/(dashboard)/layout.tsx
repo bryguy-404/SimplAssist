@@ -122,6 +122,7 @@ export default async function DashboardLayout({
         canUseCalendar={canUseFeature(entitlements, "calendar")}
         canUseWidget={canUseFeature(entitlements, "web_chat")}
         canUseReviews={entitlements.active && isEmailReviewsEnabledForBusiness(business.id)}
+        canUseVoicemails={canUseFeature(entitlements, "missed_call_sms")}
         isPartnerManagedBilling={isPartnerManagedBilling}
       />
       <main className="flex-1 bg-transparent px-4 pt-[4.75rem] pb-6 lg:pt-5 lg:pr-6 lg:pb-6 lg:pl-0 relative z-[1] min-w-0 lg:min-h-0 lg:overflow-y-auto">

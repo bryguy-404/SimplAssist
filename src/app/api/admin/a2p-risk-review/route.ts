@@ -4,7 +4,10 @@ import {
   getAdminUser,
   isCanonicalAdminHostname,
 } from "@/lib/admin/auth";
-import { approveA2pRiskReview } from "@/lib/admin/a2pRiskReview";
+import {
+  A2pRiskReviewAccountDeletedError,
+  approveA2pRiskReview,
+} from "@/lib/admin/a2pRiskReview";
 import { isAuthorizedReviewToken } from "@/lib/admin/reviewToken";
 
 const overrideSchema = z.object({
@@ -60,6 +63,12 @@ export async function POST(request: NextRequest) {
       inputHash: result.inputHash,
     });
   } catch (error) {
+    if (error instanceof A2pRiskReviewAccountDeletedError) {
+      return NextResponse.json(
+        { error: "This account was deleted and can no longer be reviewed" },
+        { status: 409 }
+      );
+    }
     console.error("[a2p-risk:admin] Approval failed:", error);
     return NextResponse.json(
       { error: "Failed to save A2P review override" },

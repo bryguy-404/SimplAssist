@@ -1,10 +1,12 @@
 
 import { SETUP_FEE_CENTS } from "@/lib/stripe/config";
 import Link from "next/link";
-import { CalendarCheck, Check, MessageCircle } from "lucide-react";
+import { CalendarCheck, Check } from "lucide-react";
 import { FeatureFaqs, FeaturePage, FeatureSteps, featureHeading, featureMetadata, sectionHeading } from "@/components/marketing/feature-page";
+import { MascotWord } from "@/components/marketing/hero-mascot";
 import { isChatOnlyPublicLaunchEnabled } from "@/lib/billing/chatOnlyPublicLaunch.server";
 import { SUBSCRIPTION_PLANS } from "@/lib/stripe/config";
+import { HeroDemo } from "@/lib/theme-v2/hero-demo";
 import { accentText, body, btnPrimary, btnSecondary, card, ink, inlineLink, tile } from "@/lib/theme-v2/theme";
 import { HomepageChatWidget } from "../home/homepage-chat-widget";
 import { OpenChatButton } from "../home/open-chat-button";
@@ -45,7 +47,7 @@ export default function WebsiteChatPage() {
       <section className="grid items-center gap-10 pb-12 lg:grid-cols-[1.1fr_.9fr]">
         <div>
           <p className={`mb-4 text-sm font-bold ${accentText}`}>WEBSITE CHAT · {chatOnly ? "CHAT ONLY" : "SMS + WEB CHAT"}</p>
-          <h1 className={featureHeading}>An AI chatbot for your <span className={accentText}>small business.</span></h1>
+          <h1 className={featureHeading}>An AI chatbot for your <span className={accentText}>small <MascotWord word="business" dot={3} hops={[0, 1, 2]} />.</span></h1>
           <p className={`mt-6 max-w-xl text-lg leading-8 ${body}`}>Give website visitors a helpful answer while you&apos;re busy serving customers. SimplAssist answers questions about your business, captures leads, and helps book appointments through Google Calendar.</p>
           <p className={`mt-5 text-xl font-bold ${ink}`}>${plan.price}/month{chatOnly ? ". No setup fee." : " with SMS + Web Chat."}</p>
           <div className="mt-7 flex flex-wrap gap-3">
@@ -54,18 +56,9 @@ export default function WebsiteChatPage() {
           </div>
           <p className={`mt-4 text-sm leading-6 ${body}`}>{chatOnly ? `${replies} completed AI replies per month. No phone number or texting setup required.` : `One-time $${SETUP_FEE_CENTS / 100} SMS activation fee. Texting requires carrier approval.`}</p>
         </div>
-        <figure className={`${card} p-6 sm:p-8`}>
-          <div className="mb-6 flex items-center gap-3 border-b border-stone-200 pb-5 dark:border-white/10">
-            <MessageCircle aria-hidden="true" className={`h-6 w-6 ${accentText}`} />
-            <div><p className="font-bold">Your website, ready to answer.</p><p className={`text-sm ${body}`}>An example conversation</p></div>
-          </div>
-          <div className="space-y-4 text-sm leading-6">
-            <p className="ml-10 rounded-2xl bg-stone-100 p-4 dark:bg-white/10"><span className="mb-1 block font-bold">Visitor</span>Do you offer estimates for lawn care?</p>
-            <p className={`${tile} mr-7 p-4`}><span className={`mb-1 block font-bold ${accentText}`}>SimplAssist</span>Yes, we offer lawn care estimates. What would you like help with?</p>
-            <p className="ml-10 rounded-2xl bg-stone-100 p-4 dark:bg-white/10"><span className="mb-1 block font-bold">Visitor</span>Weekly mowing. Can I book a visit?</p>
-            <p className={`${tile} mr-7 p-4`}><span className={`mb-1 block font-bold ${accentText}`}>SimplAssist</span>I can help with that. Let&apos;s find an available time.</p>
-          </div>
-          <figcaption className={`mt-5 text-xs leading-5 ${body}`}>Illustrative example. Your answers come from your saved business information; booking requires a connected calendar and enabled availability.</figcaption>
+        <figure>
+          <HeroDemo variant="web-chat" />
+          <figcaption className={`mx-auto mt-2 max-w-md text-center text-xs leading-5 ${body}`}>Illustrative example. Your answers come from your saved business information; booking requires a connected calendar and enabled availability.</figcaption>
         </figure>
       </section>
 

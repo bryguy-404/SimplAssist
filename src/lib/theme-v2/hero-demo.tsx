@@ -2,31 +2,55 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-  ArrowLeft, ArrowUp, ArrowUpRight, BatteryFull, CalendarCheck2,
-  Check, ChevronRight, MessageCircle, MoreHorizontal,
-  PhoneMissed, Plus, Signal, Wifi,
+  ArrowLeft, ArrowUp, ArrowUpRight, AudioLines, BatteryFull, CalendarCheck2,
+  Check, ChevronRight, MessageCircle, MoreHorizontal, Phone,
+  PhoneIncoming, PhoneMissed, Plus, Signal, Wifi,
 } from "lucide-react";
+import { buildMissedCallSmsCopy } from "@/lib/messaging/complianceCopy";
 import styles from "./hero-demo.module.css";
 
 /** A clay-like device around the original, scripted conversation demo.
  * The shell stays still as messages and outcome cards change. Reduced motion
  * shows the completed first conversation; otherwise the demo loops automatically.
+ *
+ * The homepage plays a mix of channels. Each feature page passes a `variant`
+ * so its demo only shows the channel that page is about.
  */
 
 type Sender = "banner" | "ai" | "customer";
 type Message = { from: Sender; text: string };
+type Channel = "missed-call" | "web-chat" | "voice";
 
 type Conversation = {
+  channel: Channel;
   business: string;
+  initials: string;
+  /** Shown in the status bar and above the conversation, e.g. "9:41 AM". */
+  time: string;
   script: Message[];
   /** Customer shown in the incoming enquiry and booking cards. */
   lead: { name: string };
+  /** The booking card, and the last step of the progress line. */
+  outcome: { title: string; slot: string; done: string };
 };
 
-const CONVERSATIONS: Conversation[] = [
+const CHANNELS = {
+  "missed-call": { source: "Missed call", engaged: "Replied", Icon: PhoneMissed },
+  "web-chat": { source: "Website chat", engaged: "Replied", Icon: MessageCircle },
+  voice: { source: "Incoming call", engaged: "Answered", Icon: PhoneIncoming },
+} as const;
+
+/** The first text is the one the product really sends, without its footer. */
+const missedCallText = (business: string) => buildMissedCallSmsCopy(business).en.split("\n\n")[0];
+
+const HOME_CONVERSATIONS: Conversation[] = [
   {
+    channel: "missed-call",
     business: "Manny's Plumbing",
+    initials: "MP",
+    time: "9:41 AM",
     lead: { name: "Sarah M." },
+    outcome: { title: "Job booked", slot: "Tuesday, 9:00 AM", done: "Booked" },
     script: [
       { from: "banner", text: "Missed call from Sarah — new customer" },
       {
@@ -43,8 +67,12 @@ const CONVERSATIONS: Conversation[] = [
     ],
   },
   {
+    channel: "missed-call",
     business: "Summit Auto Repair",
+    initials: "SA",
+    time: "9:41 AM",
     lead: { name: "Mike R." },
+    outcome: { title: "Job booked", slot: "Tomorrow, 8:00 AM", done: "Booked" },
     script: [
       { from: "banner", text: "Missed call from Mike — new customer" },
       {
@@ -61,8 +89,12 @@ const CONVERSATIONS: Conversation[] = [
     ],
   },
   {
+    channel: "web-chat",
     business: "GreenScape Lawn Care",
+    initials: "GL",
+    time: "7:42 PM",
     lead: { name: "Jessica L." },
+    outcome: { title: "Quote scheduled", slot: "Thursday, 1–4 PM", done: "Quote set" },
     script: [
       { from: "banner", text: "New website chat — Jessica, 7:42 PM" },
       { from: "ai", text: "Hi! Thanks for reaching out to GreenScape 🌱 How can we help?" },
@@ -77,11 +109,124 @@ const CONVERSATIONS: Conversation[] = [
   },
 ];
 
-const OUTCOMES = [
-  { source: "Missed call", title: "Job booked", slot: "Tuesday, 9:00 AM", initials: "MP" },
-  { source: "Missed call", title: "Job booked", slot: "Tomorrow, 8:00 AM", initials: "SA" },
-  { source: "Website chat", title: "Quote scheduled", slot: "Thursday, 1–4 PM", initials: "GL" },
-] as const;
+// Feature pages: one channel each. These stay inside what that page promises,
+// so no text reminders, and the missed-call opener is the real template.
+const MISSED_CALL_CONVERSATIONS: Conversation[] = [
+  {
+    channel: "missed-call",
+    business: "Manny's Plumbing",
+    initials: "MP",
+    time: "9:41 AM",
+    lead: { name: "Sarah M." },
+    outcome: { title: "Job booked", slot: "Tuesday, 9:00 AM", done: "Booked" },
+    script: [
+      { from: "banner", text: "Missed call from Sarah — new customer" },
+      { from: "ai", text: missedCallText("Manny's Plumbing") },
+      { from: "customer", text: "My water heater is leaking. Can someone come out this week?" },
+      { from: "ai", text: "We can help with that! We have Tuesday 9 AM or Wednesday 2 PM — which works better?" },
+      { from: "customer", text: "Tuesday works!" },
+      { from: "ai", text: "You're booked for Tuesday at 9 AM ✅ See you then." },
+    ],
+  },
+  {
+    channel: "missed-call",
+    business: "Summit Auto Repair",
+    initials: "SA",
+    time: "2:15 PM",
+    lead: { name: "Mike R." },
+    outcome: { title: "Job booked", slot: "Tomorrow, 8:00 AM", done: "Booked" },
+    script: [
+      { from: "banner", text: "Missed call from Mike — new customer" },
+      { from: "ai", text: missedCallText("Summit Auto Repair") },
+      { from: "customer", text: "My check engine light came on. How much is a diagnostic?" },
+      { from: "ai", text: "Diagnostics are $89, applied to the repair if you book with us. Want to bring it in tomorrow morning?" },
+      { from: "customer", text: "Yeah, 8 AM if you have it." },
+      { from: "ai", text: "You're set for 8 AM tomorrow ✅ See you then." },
+    ],
+  },
+];
+
+const WEB_CHAT_CONVERSATIONS: Conversation[] = [
+  {
+    channel: "web-chat",
+    business: "GreenScape Lawn Care",
+    initials: "GL",
+    time: "7:42 PM",
+    lead: { name: "Jessica L." },
+    outcome: { title: "Quote scheduled", slot: "Thursday, 1–4 PM", done: "Quote set" },
+    script: [
+      { from: "banner", text: "New website chat — Jessica, 7:42 PM" },
+      { from: "ai", text: "Hi! Thanks for reaching out to GreenScape 🌱 How can we help?" },
+      { from: "customer", text: "Do you do weekly mowing? I need someone starting this month." },
+      { from: "ai", text: "We do! We have weekly and biweekly plans. Can we schedule a free quote visit this week?" },
+      { from: "customer", text: "Thursday afternoon?" },
+      { from: "ai", text: "Thursday between 1–4 PM it is ✅ You're on our calendar." },
+    ],
+  },
+  {
+    channel: "web-chat",
+    business: "Summit Auto Repair",
+    initials: "SA",
+    time: "12:15 PM",
+    lead: { name: "Mike R." },
+    outcome: { title: "Visit booked", slot: "Tomorrow, 8:00 AM", done: "Booked" },
+    script: [
+      { from: "banner", text: "New website chat — Mike, 12:15 PM" },
+      { from: "ai", text: "Hi! Thanks for visiting Summit Auto Repair. What can we help with?" },
+      { from: "customer", text: "My check engine light came on. How much is a diagnostic?" },
+      { from: "ai", text: "Diagnostics are $89, applied to the repair if you book with us. Want to bring it in tomorrow morning?" },
+      { from: "customer", text: "Yeah, 8 AM if you have it." },
+      { from: "ai", text: "You're set for 8 AM tomorrow ✅ See you then." },
+    ],
+  },
+];
+
+// Spoken calls, shown as the transcript. The greeting follows the wording the
+// voice assistant is given (lib/voice/conversationStyle.ts), and each call
+// confirms the details before booking, as the product does.
+const VOICE_CONVERSATIONS: Conversation[] = [
+  {
+    channel: "voice",
+    business: "Summit Auto Repair",
+    initials: "SA",
+    time: "9:41 AM",
+    lead: { name: "Mike R." },
+    outcome: { title: "Visit booked", slot: "Tomorrow, 8:00 AM", done: "Booked" },
+    script: [
+      { from: "banner", text: "Incoming call from Mike — answered by SimplAssist" },
+      { from: "ai", text: "Hi, thank you for calling! I'm Summit Auto Repair's AI assistant. How can I help you today?" },
+      { from: "customer", text: "My check engine light came on. How much is a diagnostic?" },
+      { from: "ai", text: "Diagnostics are $89, applied to the repair if you book with us. Would tomorrow morning work?" },
+      { from: "customer", text: "Yeah, 8 AM if you have it." },
+      { from: "ai", text: "To confirm, that's a diagnostic tomorrow at 8 AM. You're all set." },
+    ],
+  },
+  {
+    channel: "voice",
+    business: "Brightside Plumbing",
+    initials: "BP",
+    time: "6:20 PM",
+    lead: { name: "Sarah M." },
+    outcome: { title: "Job booked", slot: "Tuesday, 9:00 AM", done: "Booked" },
+    script: [
+      { from: "banner", text: "Incoming call from Sarah — answered by SimplAssist" },
+      { from: "ai", text: "Hi, thank you for calling! I'm Brightside Plumbing's AI assistant. How can I help you today?" },
+      { from: "customer", text: "My water heater is leaking. Can someone come out this week?" },
+      { from: "ai", text: "Sorry to hear that. We have Tuesday at 9 AM or Wednesday at 2 PM. Which works better?" },
+      { from: "customer", text: "Tuesday works." },
+      { from: "ai", text: "To confirm, that's Tuesday at 9 AM for a leaking water heater. You're booked." },
+    ],
+  },
+];
+
+export type HeroDemoVariant = "home" | "missed-call" | "web-chat" | "voice";
+
+const VARIANTS: Record<HeroDemoVariant, { assistant: string; conversations: Conversation[] }> = {
+  home: { assistant: "Your AI receptionist", conversations: HOME_CONVERSATIONS },
+  "missed-call": { assistant: "Your AI assistant", conversations: MISSED_CALL_CONVERSATIONS },
+  "web-chat": { assistant: "Your website chat", conversations: WEB_CHAT_CONVERSATIONS },
+  voice: { assistant: "Your AI receptionist", conversations: VOICE_CONVERSATIONS },
+};
 
 function Bubble({ from, children }: { from: Sender; children: React.ReactNode }) {
   return (
@@ -103,7 +248,8 @@ function TypingBubble({ from }: { from: "ai" | "customer" }) {
   );
 }
 
-export function HeroDemo() {
+export function HeroDemo({ variant = "home" }: { variant?: HeroDemoVariant }) {
+  const { assistant, conversations } = VARIANTS[variant];
   const [reduceMotion, setReduceMotion] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [visible, setVisible] = useState(0);
@@ -145,7 +291,7 @@ export function HeroDemo() {
   useEffect(() => {
     if (reduceMotion) {
       setActiveIndex(0);
-      setVisible(CONVERSATIONS[0].script.length);
+      setVisible(conversations[0].script.length);
       setTyping(null);
       setFaded(false);
       return;
@@ -178,7 +324,7 @@ export function HeroDemo() {
         await wait(100);
         if (!alive) return;
         setFaded(false);
-        const script = CONVERSATIONS[index].script;
+        const script = conversations[index].script;
         for (let i = 1; i < script.length; i++) {
           await wait(500 + Math.min(script[i - 1].text.length * 10, 900));
           if (!alive) return;
@@ -194,7 +340,7 @@ export function HeroDemo() {
         setFaded(true);
         await wait(700);
         if (!alive) return;
-        index = (index + 1) % CONVERSATIONS.length;
+        index = (index + 1) % conversations.length;
       }
     }
 
@@ -203,13 +349,15 @@ export function HeroDemo() {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [reduceMotion]);
+  }, [reduceMotion, conversations]);
 
-  const convo = CONVERSATIONS[activeIndex];
-  const outcome = OUTCOMES[activeIndex];
+  const convo = conversations[activeIndex] ?? conversations[0];
+  const { outcome } = convo;
+  const channel = CHANNELS[convo.channel];
+  const isCall = convo.channel === "voice";
   const booked = visible >= convo.script.length;
   const engaged = booked || typing !== null || visible >= 2;
-  const SourceIcon = activeIndex === 2 ? MessageCircle : PhoneMissed;
+  const SourceIcon = channel.Icon;
 
   return (
     <div className={styles.demo} data-reduced-motion={reduceMotion} role="group" aria-label="Animated example of an enquiry becoming a booking">
@@ -220,7 +368,7 @@ export function HeroDemo() {
 
         <div className={`${styles.notice} ${styles.incoming}`} data-faded={faded}>
           <span className={styles.sourceIcon}><SourceIcon size={20} strokeWidth={1.8} aria-hidden="true" /></span>
-          <span><span className={styles.cardEyebrow}>A NEW OPPORTUNITY</span><strong>{outcome.source}</strong><span className={styles.cardDetail}>{convo.lead.name} <span>· just now</span></span></span>
+          <span><span className={styles.cardEyebrow}>A NEW OPPORTUNITY</span><strong>{channel.source}</strong><span className={styles.cardDetail}>{convo.lead.name} <span>· just now</span></span></span>
           <ArrowUpRight size={15} className={styles.noticeArrow} aria-hidden="true" />
         </div>
 
@@ -231,16 +379,16 @@ export function HeroDemo() {
             <div className={styles.phoneFace}>
               <div className={styles.screen}>
                 <div className={styles.statusBar} aria-hidden="true">
-                  <span>{activeIndex === 2 ? "7:42" : "9:41"}</span><span className={styles.speaker} /><span className={styles.statusIcons}><Signal size={12} /><Wifi size={12} /><BatteryFull size={17} /></span>
+                  <span>{convo.time.split(" ")[0]}</span><span className={styles.speaker} /><span className={styles.statusIcons}><Signal size={12} /><Wifi size={12} /><BatteryFull size={17} /></span>
                 </div>
                 <div className={styles.chatHeader}>
                   <ArrowLeft size={17} aria-hidden="true" />
-                  <div className={styles.businessAvatar} aria-hidden="true">{outcome.initials}</div>
-                  <div className={styles.business} data-faded={faded}><strong>{convo.business}</strong><span><i /> Your AI receptionist</span></div>
+                  <div className={styles.businessAvatar} aria-hidden="true">{convo.initials}</div>
+                  <div className={styles.business} data-faded={faded}><strong>{convo.business}</strong><span><i /> {assistant}</span></div>
                   <MoreHorizontal size={19} aria-hidden="true" />
                 </div>
                 <div className={styles.conversation} data-faded={faded}>
-                  <p className={styles.timestamp}>TODAY · {activeIndex === 2 ? "7:42 PM" : "9:41 AM"}</p>
+                  <p className={styles.timestamp}>TODAY · {convo.time}</p>
                   <div ref={chatWindowRef} className={styles.messages} role="log" aria-live="off" aria-label="Example customer conversation">
                     <div className={styles.messageStack}>
                       {convo.script.slice(0, visible).map((message, i) => (
@@ -249,9 +397,13 @@ export function HeroDemo() {
                       {typing && <Enter><TypingBubble from={typing} /></Enter>}
                     </div>
                   </div>
-                  <div className={styles.delivery}>{booked ? <><Check size={11} /><Check size={11} /> Delivered</> : <><span className={styles.activeDot} /> {typing === "ai" ? "SimplAssist is replying…" : "SimplAssist is on it"}</>}</div>
+                  <div className={styles.delivery}>{isCall
+                    ? booked ? <><Check size={11} /> Transcript saved</> : <><span className={styles.activeDot} /> {typing === "ai" ? "SimplAssist is speaking…" : "SimplAssist is listening"}</>
+                    : booked ? <><Check size={11} /><Check size={11} /> Delivered</> : <><span className={styles.activeDot} /> {typing === "ai" ? "SimplAssist is replying…" : "SimplAssist is on it"}</>}</div>
                 </div>
-                <div className={styles.composer} aria-hidden="true"><Plus size={17} /><span>Message<ArrowUp size={14} /></span></div>
+                <div className={styles.composer} aria-hidden="true">{isCall
+                  ? <><AudioLines size={17} /><span>Voice call<Phone size={14} /></span></>
+                  : <><Plus size={17} /><span>Message<ArrowUp size={14} /></span></>}</div>
                 <div className={styles.homeIndicator} aria-hidden="true" />
               </div>
             </div>
@@ -272,9 +424,9 @@ export function HeroDemo() {
 
       <div className={styles.caption}>
         <div className={styles.journey} aria-label="Demo progress">
-          <span data-active={visible > 0}><SourceIcon size={13} aria-hidden="true" />{outcome.source}</span><ChevronRight size={12} aria-hidden="true" />
-          <span data-active={engaged}><MessageCircle size={13} aria-hidden="true" />Replied</span><ChevronRight size={12} aria-hidden="true" />
-          <span data-active={booked} className={styles.journeyBooked}><Check size={13} aria-hidden="true" />{activeIndex === 2 ? "Quote set" : "Booked"}</span>
+          <span data-active={visible > 0}><SourceIcon size={13} aria-hidden="true" />{channel.source}</span><ChevronRight size={12} aria-hidden="true" />
+          <span data-active={engaged}><MessageCircle size={13} aria-hidden="true" />{channel.engaged}</span><ChevronRight size={12} aria-hidden="true" />
+          <span data-active={booked} className={styles.journeyBooked}><Check size={13} aria-hidden="true" />{outcome.done}</span>
         </div>
         {reduceMotion && <span className={styles.staticLabel}>Example conversation</span>}
       </div>

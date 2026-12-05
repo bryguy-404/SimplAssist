@@ -1,5 +1,6 @@
-/* Homepage headline mascot: the logo's orange dot is the dot of the "i" in
-   "Stop losing". It hops in across the headline and settles on the "i". From
+/* Headline mascot: the logo's orange dot is the dot of an "i" in the headline
+   ("Stop losing" on the homepage, one word on each feature page). It hops in
+   across the letters and settles on the "i". From
    then on the shared MascotDot (components/mascot) does the idle behaviour.
    hero-mascot.tsx measures where the letters are; the entrance duration here
    pairs with ENTER_MS in that file.
@@ -11,6 +12,16 @@
 
 .word {
   white-space: nowrap;
+}
+
+/* A tall letter right beside the "i" (the "M" in "Missed") would touch the
+   dot, which is wider than the "i" itself. */
+.roomAfter {
+  margin-right: 0.04em;
+}
+
+.roomBefore {
+  margin-left: 0.04em;
 }
 
 /* The real letter stays in the page text. Its own dot is clipped off so the
@@ -169,7 +180,8 @@
   }
 }
 
-/* A full turn during the last, biggest leap. */
+/* A full turn during the last, biggest leap. hero-mascot.tsx sets --spin so
+   the dot turns the way it is travelling. */
 @keyframes enter-spin {
   0%,
   65% {
@@ -178,7 +190,7 @@
   }
   88%,
   100% {
-    transform: rotate(360deg);
+    transform: rotate(var(--spin, 360deg));
   }
 }
 

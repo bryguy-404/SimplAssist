@@ -1,10 +1,12 @@
 import Link from "next/link";
 import { Check, PhoneCall } from "lucide-react";
 import { FeatureFaqs, FeaturePage, FeatureSteps, featureHeading, featureMetadata, sectionHeading } from "@/components/marketing/feature-page";
+import { MascotWord } from "@/components/marketing/hero-mascot";
 import { FullSuiteWaitlistButton } from "@/components/waitlist/FullSuiteWaitlistButton";
 import { isPlanAvailable } from "@/lib/billing/planAvailability";
 import { FULL_SUITE_USAGE_NOTE } from "@/lib/billing/fullSuitePresentation";
 import { SETUP_FEE_CENTS, SUBSCRIPTION_PLANS } from "@/lib/stripe/config";
+import { HeroDemo } from "@/lib/theme-v2/hero-demo";
 import { accentText, body, btnPrimary, btnSecondary, card, ink, inlineLink, tile } from "@/lib/theme-v2/theme";
 
 const path = "/ai-receptionist-for-small-business";
@@ -32,17 +34,26 @@ export default function VoicePage() {
       <section className="grid items-center gap-10 pb-12 lg:grid-cols-[1.1fr_.9fr]">
         <div>
           <p className={`mb-4 text-sm font-bold ${accentText}`}>SIMPLASSIST VOICE · FULL SUITE</p>
-          <h1 className={featureHeading}>An AI receptionist for your <span className={accentText}>small business.</span></h1>
+          <h1 className={featureHeading}>An AI <MascotWord word="receptionist" dot={6} hops={[0, 2, 4]} /> for your <span className={accentText}>small business.</span></h1>
           <p className={`mt-6 text-2xl font-bold ${ink}`}>SimplAssist can talk. Your callers can just ask.</p>
           <p className={`mt-4 max-w-xl text-lg leading-8 ${body}`}>On a job, helping a customer, or finished for the day? SimplAssist is an AI answering service that handles service questions, collects caller details, and helps book appointments with a connected Google Calendar.</p>
           <div className="mt-7 flex flex-wrap gap-3"><a href="#voice-demo" className={btnPrimary}>Hear SimplAssist for yourself</a><a href="#voice-plan" className={btnSecondary}>See Full Suite</a></div>
           <p className={`mt-4 text-sm leading-6 ${body}`}>Phone conversations in English. Full Suite is ${plan.price}/month with {plan.includedVoiceMinutes} included voice minutes per billing month.</p>
         </div>
-        <div className={`${card} p-6 sm:p-8`}>
+        <figure>
+          <HeroDemo variant="voice" />
+          <figcaption className={`mx-auto mt-2 max-w-md text-center text-xs leading-5 ${body}`}>Illustrative phone calls with fictional businesses, shown as the saved transcript. Booking requires a connected Google Calendar with booking enabled.</figcaption>
+        </figure>
+      </section>
+
+      <section className={`${card} grid items-center gap-8 p-6 sm:p-10 lg:grid-cols-[1fr_.85fr]`}>
+        <div>
           <div className={`mb-6 flex h-16 w-16 items-center justify-center rounded-2xl bg-orange-100 dark:bg-orange-400/10 ${accentText}`}><PhoneCall aria-hidden="true" className="h-8 w-8" /></div>
           <h2 className="text-2xl font-bold">A conversation, with a next step.</h2>
           <p className={`mt-4 leading-7 ${body}`}>A caller might ask about your opening hours, explain what they need, or ask to book a visit. SimplAssist can respond and keep the conversation going.</p>
-          <ul className="mt-6 space-y-4">
+        </div>
+        <div>
+          <ul className="space-y-4">
             {["Answers using your services, hours, and FAQs", "Collects names and contact details", "Helps book with a connected Google Calendar", "Saves call transcripts and recordings for review"].map((item) => <li key={item} className="flex gap-3 text-sm leading-6"><Check aria-hidden="true" className={`mt-0.5 h-5 w-5 shrink-0 ${accentText}`} />{item}</li>)}
           </ul>
           <p className={`mt-6 border-t border-stone-200 pt-5 text-sm leading-6 dark:border-white/10 ${body}`}>Set up your business information and enable Voice mode before using it with your callers.</p>

@@ -8,9 +8,11 @@ import {
   featureMetadata,
   sectionHeading,
 } from "@/components/marketing/feature-page";
+import { MascotWord } from "@/components/marketing/hero-mascot";
 import { isPlanAvailable } from "@/lib/billing/planAvailability";
 import { buildMissedCallSmsCopy } from "@/lib/messaging/complianceCopy";
 import { SETUP_FEE_CENTS, SUBSCRIPTION_PLANS } from "@/lib/stripe/config";
+import { HeroDemo } from "@/lib/theme-v2/hero-demo";
 import { accentText, body, btnPrimary, btnSecondary, card, ink, inlineLink, tile } from "@/lib/theme-v2/theme";
 
 const path = "/missed-call-text-back";
@@ -70,11 +72,23 @@ export default function MissedCallTextBackPage() {
       <section className="grid items-center gap-10 pb-12 lg:grid-cols-[1.1fr_.9fr]">
         <div>
           <p className={`mb-4 text-sm font-bold ${accentText}`}>MISSED-CALL TEXT BACK</p>
-          <h1 className={featureHeading}>Missed call text back for the calls you <span className={accentText}>can&apos;t answer.</span></h1>
+          <h1 className={featureHeading}><MascotWord word="Missed" dot={1} hops={[5, 4, 3]} /> call text back for the calls you <span className={accentText}>can&apos;t answer.</span></h1>
           <p className={`mt-6 text-2xl font-bold ${ink}`}>A missed call doesn&apos;t have to be a lost customer.</p>
           <p className={`mt-4 max-w-xl text-lg leading-8 ${body}`}>When you&apos;re on a job, with a customer, or closed for the day, SimplAssist texts the caller for you. They reply with what they need, and the conversation lands in your inbox.</p>
           <div className="mt-7 flex flex-wrap gap-3"><Link href="/signup" className={btnPrimary}>Get started</Link><a href="#how-it-works" className={btnSecondary}>See how it works</a></div>
           <p className={`mt-4 text-sm leading-6 ${body}`}>SMS + Web Chat is ${smsPlan.price}/month with {smsParts} included SMS parts. ${setupFee} one-time setup fee for carrier registration.</p>
+        </div>
+        <figure>
+          <HeroDemo variant="missed-call" />
+          <figcaption className={`mx-auto mt-2 max-w-md text-center text-xs leading-5 ${body}`}>Illustrative example with fictional businesses. AI replies come from your saved business information, and booking requires a connected Google Calendar with booking enabled.</figcaption>
+        </figure>
+      </section>
+
+      <section className="grid items-center gap-10 py-14 sm:py-20 lg:grid-cols-[1.1fr_.9fr]">
+        <div>
+          <h2 className={sectionHeading}>What is missed call text back?</h2>
+          <p className={`mt-5 max-w-3xl text-lg leading-8 ${body}`}>Missed call text back is an automatic text message sent to someone whose call your business could not answer. The caller hears back from you by text and can reply with a question or a request, without calling again or leaving a voicemail you have to return later.</p>
+          <p className={`mt-4 max-w-3xl leading-7 ${body}`}>It is built for businesses where the person who answers the phone is also the person doing the work. A text keeps the caller in a conversation with you while you finish what you&apos;re doing.</p>
         </div>
         <aside className={`${card} p-6 sm:p-8`}>
           <div className={`mb-6 flex h-16 w-16 items-center justify-center rounded-2xl bg-orange-100 dark:bg-orange-400/10 ${accentText}`}><MessageSquareText aria-hidden="true" className="h-8 w-8" /></div>
@@ -85,12 +99,6 @@ export default function MissedCallTextBackPage() {
           </div>
           <p className={`mt-5 text-sm leading-6 ${body}`}>Example for a fictional business. Your text uses your own business name and is sent from your SimplAssist number.</p>
         </aside>
-      </section>
-
-      <section className="py-14 sm:py-20">
-        <h2 className={sectionHeading}>What is missed call text back?</h2>
-        <p className={`mt-5 max-w-3xl text-lg leading-8 ${body}`}>Missed call text back is an automatic text message sent to someone whose call your business could not answer. The caller hears back from you by text and can reply with a question or a request, without calling again or leaving a voicemail you have to return later.</p>
-        <p className={`mt-4 max-w-3xl leading-7 ${body}`}>It is built for businesses where the person who answers the phone is also the person doing the work. A text keeps the caller in a conversation with you while you finish what you&apos;re doing.</p>
       </section>
 
       <div id="how-it-works" className="scroll-mt-32">

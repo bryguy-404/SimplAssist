@@ -68,12 +68,13 @@ function exactCount(result: {
   return result.count;
 }
 
-export default async function AdminWaitlistPage({
-  searchParams,
-}: {
-  searchParams?: { page?: string | string[] };
-}) {
+export default async function AdminWaitlistPage(
+  props: {
+    searchParams?: Promise<{ page?: string | string[] }>;
+  }
+) {
   const admin = await requireAdminUser();
+  const searchParams = await props.searchParams;
   const cutoff = new Date().toISOString();
 
   const totalQuery = supabaseAdmin

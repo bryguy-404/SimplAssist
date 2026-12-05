@@ -21,7 +21,7 @@ const request = (headers?: Record<string, string>) =>
   new NextRequest("https://simplassist.com/api/voicemails/rec_1/audio", {
     headers,
   });
-const params = { params: { id: "rec_1" } };
+const params = { params: Promise.resolve({ id: "rec_1" }) };
 const VOICEMAIL = {
   recording_id: "rec_1",
   call_control_id: "control_1",

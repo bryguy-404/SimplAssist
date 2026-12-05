@@ -5,9 +5,10 @@ import { canUseFeature, resolveBusinessEntitlements } from "@/lib/billing/entitl
 import { supabaseAdmin } from "@/lib/supabase/admin";
 
 const schema = z.object({ decision: z.enum(["spam", "not_spam"]), revision: z.number().int().min(0) });
-export async function PATCH(request: NextRequest, { params }: { params: { id: string } }) {
+export async function PATCH(request: NextRequest, props: { params: Promise<{ id: string }> }) {
   const workspace = await requireFreshWorkspaceRouteAccess();
   if (!workspace.ok) return workspace.response;
+  const params = await props.params;
   const parsed = schema.safeParse(await request.json().catch(() => null));
   if (!z.string().uuid().safeParse(params.id).success || !parsed.success) return NextResponse.json({ error: "Invalid call review." }, { status: 400 });
   const { business, user } = workspace.access;

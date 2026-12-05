@@ -110,7 +110,7 @@ describe("PartnerClientProvisioningDetailPage", () => {
   it("authorizes, disables caching, and binds active setup and lifecycle actions", async () => {
     const html = renderToStaticMarkup(
       await PartnerClientProvisioningDetailPage({
-        params: { provisioningId: JOB_ID },
+        params: Promise.resolve({ provisioningId: JOB_ID }),
       }),
     );
 
@@ -150,7 +150,7 @@ describe("PartnerClientProvisioningDetailPage", () => {
 
       const html = renderToStaticMarkup(
         await PartnerClientProvisioningDetailPage({
-          params: { provisioningId: JOB_ID },
+          params: Promise.resolve({ provisioningId: JOB_ID }),
         }),
       );
 
@@ -178,7 +178,7 @@ describe("PartnerClientProvisioningDetailPage", () => {
 
     const html = renderToStaticMarkup(
       await PartnerClientProvisioningDetailPage({
-        params: { provisioningId: JOB_ID },
+        params: Promise.resolve({ provisioningId: JOB_ID }),
       }),
     );
 
@@ -208,7 +208,7 @@ describe("PartnerClientProvisioningDetailPage", () => {
 
     const html = renderToStaticMarkup(
       await PartnerClientProvisioningDetailPage({
-        params: { provisioningId: JOB_ID },
+        params: Promise.resolve({ provisioningId: JOB_ID }),
       }),
     );
 
@@ -231,7 +231,7 @@ describe("PartnerClientProvisioningDetailPage", () => {
   it("authorizes before rejecting a malformed route id without loading a record", async () => {
     await expect(
       PartnerClientProvisioningDetailPage({
-        params: { provisioningId: "../../admin" },
+        params: Promise.resolve({ provisioningId: "../../admin" }),
       }),
     ).rejects.toThrow("NOT_FOUND");
 
@@ -246,7 +246,7 @@ describe("PartnerClientProvisioningDetailPage", () => {
 
     await expect(
       PartnerClientProvisioningDetailPage({
-        params: { provisioningId: JOB_ID },
+        params: Promise.resolve({ provisioningId: JOB_ID }),
       }),
     ).rejects.toThrow("NOT_FOUND");
 

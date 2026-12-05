@@ -22,12 +22,13 @@ type AdminPartnerSearchParams = {
   create?: string | string[];
 };
 
-export default async function AdminPartnersPage({
-  searchParams,
-}: {
-  searchParams?: AdminPartnerSearchParams;
-}) {
+export default async function AdminPartnersPage(
+  props: {
+    searchParams?: Promise<AdminPartnerSearchParams>;
+  }
+) {
   await requireAdminUser();
+  const searchParams = await props.searchParams;
 
   const createOpen = searchParams?.create === "1";
 

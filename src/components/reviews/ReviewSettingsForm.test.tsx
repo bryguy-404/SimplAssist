@@ -114,7 +114,9 @@ describe("review email settings without a mailing address", () => {
     const onSaved = vi.fn();
     const props = { overview, ownerEmail: "owner@example.com", onSaved };
     const component = ReviewSettingsForm(props);
-    const form = (component.props.children as ReactElement[]).find(
+    const form = (component.props.children as ReactElement<{
+    onSubmit: (event: FormEvent<HTMLFormElement>) => unknown;
+  }>[]).find(
       (child) => child?.type === "form",
     )!;
     await form.props.onSubmit({

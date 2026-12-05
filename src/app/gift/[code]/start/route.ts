@@ -25,10 +25,8 @@ const HEADERS = {
   "X-Robots-Tag": "noindex, nofollow",
 } as const;
 
-export async function GET(
-  request: NextRequest,
-  { params }: { params: { code: string } },
-) {
+export async function GET(request: NextRequest, props: { params: Promise<{ code: string }> }) {
+  const params = await props.params;
   let host: Awaited<ReturnType<typeof resolveStrictAuthCallbackOrigin>> = null;
   try {
     host = await resolveStrictAuthCallbackOrigin(request.headers.get("host"));

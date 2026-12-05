@@ -25,15 +25,15 @@ beforeEach(() => {
 });
 
 describe("waitlist unsubscribe confirmation page", () => {
-  it("validates on GET but requires a separate POST to mutate", () => {
+  it("validates on GET but requires a separate POST to mutate", async () => {
     mocks.verifyToken.mockReturnValue(
       "4f3e6823-e07c-4b7f-a643-ff0c2625850d"
     );
 
     const markup = renderToStaticMarkup(
-      <WaitlistUnsubscribePage
-        searchParams={{ token: "v1.valid.signature" }}
-      />
+      await WaitlistUnsubscribePage({
+        searchParams: Promise.resolve({ token: "v1.valid.signature" }),
+      })
     );
 
     expect(mocks.noStore).toHaveBeenCalled();
@@ -44,11 +44,13 @@ describe("waitlist unsubscribe confirmation page", () => {
     expect(markup).toContain("Confirm unsubscribe");
   });
 
-  it("shows an inert error for an invalid token", () => {
+  it("shows an inert error for an invalid token", async () => {
     mocks.verifyToken.mockReturnValue(null);
 
     const markup = renderToStaticMarkup(
-      <WaitlistUnsubscribePage searchParams={{ token: "tampered" }} />
+      await WaitlistUnsubscribePage({
+        searchParams: Promise.resolve({ token: "tampered" }),
+      })
     );
 
     expect(markup).toContain("This unsubscribe link is not valid");

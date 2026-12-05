@@ -1,10 +1,8 @@
 import { publicReviewId, reviewPublicPage } from "@/lib/reviews/public.server";
 import { reviewRpc } from "@/lib/reviews/service.server";
 export const dynamic = "force-dynamic";
-export async function GET(
-  _request: Request,
-  { params }: { params: { token: string } },
-) {
+export async function GET(_request: Request, props: { params: Promise<{ token: string }> }) {
+  const params = await props.params;
   if (!publicReviewId(params.token, "reply_to"))
     return reviewPublicPage(
       "Link unavailable",
@@ -16,10 +14,8 @@ export async function GET(
     "Confirm email address",
   );
 }
-export async function POST(
-  _request: Request,
-  { params }: { params: { token: string } },
-) {
+export async function POST(_request: Request, props: { params: Promise<{ token: string }> }) {
+  const params = await props.params;
   const id = publicReviewId(params.token, "reply_to");
   if (!id) return new Response("Invalid link", { status: 400 });
   try {

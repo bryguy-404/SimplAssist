@@ -427,8 +427,9 @@ describe("AdminMetricsReport", () => {
       `action="/admin/metrics/${BUSINESS_ID}" method="get"`,
     );
     expect(html).toContain('aria-label="Select metrics month"');
+    // Attribute order differs between React versions, so match each one on its own.
     expect(html).toMatch(
-      /<input[^>]*type="month"[^>]*name="month"[^>]*required=""[^>]*value="2026-08"/,
+      /<input(?=[^>]*\stype="month")(?=[^>]*\sname="month")(?=[^>]*\srequired="")(?=[^>]*\svalue="2026-08")/,
     );
     expect(html).toContain("Month boundaries are calculated in UTC.");
     expect(html).toContain("View metrics</button>");

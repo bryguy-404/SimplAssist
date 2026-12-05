@@ -17,7 +17,7 @@ const MOODS: MascotMood[] = ["idle", "listening", "curious", "thinking", "happy"
 export function MascotDotPreview() {
   const [antic, setAntic] = useState<MascotAntic | "">("");
   const [mood, setMood] = useState<MascotMood>("idle");
-  const timer = useRef<number>();
+  const timer = useRef<number | undefined>(undefined);
 
   const play = (name: MascotAntic) => {
     window.clearTimeout(timer.current);

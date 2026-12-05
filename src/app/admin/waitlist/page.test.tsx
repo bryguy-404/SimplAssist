@@ -180,7 +180,7 @@ describe("AdminWaitlistPage", () => {
   it("authenticates before service-role reads and renders exact counts", async () => {
     arrangeQueries();
 
-    const element = await AdminWaitlistPage({ searchParams: {} });
+    const element = await AdminWaitlistPage({ searchParams: Promise.resolve({}) });
     const markup = renderToStaticMarkup(element);
 
     expect(mocks.requireAdminUser).toHaveBeenCalledOnce();
@@ -233,7 +233,7 @@ describe("AdminWaitlistPage", () => {
     const { rowsQuery } = arrangeQueries({ rows });
 
     const element = await AdminWaitlistPage({
-      searchParams: { page: "2" },
+      searchParams: Promise.resolve({ page: "2" }),
     });
     const markup = renderToStaticMarkup(element);
 
@@ -267,7 +267,7 @@ describe("AdminWaitlistPage", () => {
       .mockReturnValueOnce(queries.pendingRecipientQuery);
 
     await expect(
-      AdminWaitlistPage({ searchParams: {} })
+      AdminWaitlistPage({ searchParams: Promise.resolve({}) })
     ).rejects.toThrow("Could not load the Full Suite waitlist.");
     expect(mocks.from).toHaveBeenCalledTimes(5);
   });
@@ -284,7 +284,7 @@ describe("AdminWaitlistPage", () => {
       .mockReturnValueOnce(queries.pendingRecipientQuery);
 
     await expect(
-      AdminWaitlistPage({ searchParams: {} })
+      AdminWaitlistPage({ searchParams: Promise.resolve({}) })
     ).rejects.toThrow("Could not load the Full Suite waitlist.");
     expect(mocks.from).toHaveBeenCalledTimes(5);
   });

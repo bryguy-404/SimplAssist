@@ -131,12 +131,13 @@ type PaidTextingUpgradeHint = {
   owner_id: string;
 };
 
-export default async function AdminBusinessPage({
-  params,
-}: {
-  params: { businessId: string };
-}) {
+export default async function AdminBusinessPage(
+  props: {
+    params: Promise<{ businessId: string }>;
+  }
+) {
   await requireAdminUser();
+  const params = await props.params;
 
   const { data: business, error: businessError } = await supabaseAdmin
     .from("businesses")

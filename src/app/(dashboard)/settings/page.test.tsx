@@ -519,7 +519,7 @@ describe('SettingsPage Calendar status parsing', () => {
     );
 
     const markup = renderToStaticMarkup(
-      await SettingsPage({ searchParams: { calendar: 'unavailable' } })
+      await SettingsPage({ searchParams: Promise.resolve({ calendar: 'unavailable' }) })
     );
 
     expect(markup).toContain('role="status"');
@@ -545,9 +545,9 @@ describe('SettingsPage Calendar status parsing', () => {
 
       const markup = renderToStaticMarkup(
         await SettingsPage({
-          searchParams: {
+          searchParams: Promise.resolve({
             calendar: calendar as string | string[] | undefined,
-          },
+          }),
         })
       );
 
@@ -564,7 +564,7 @@ describe('SettingsPage Calendar status parsing', () => {
     );
 
     const markup = renderToStaticMarkup(
-      await SettingsPage({ searchParams: { calendar: 'unavailable' } })
+      await SettingsPage({ searchParams: Promise.resolve({ calendar: 'unavailable' }) })
     );
 
     expect(markup).not.toContain('role="status"');

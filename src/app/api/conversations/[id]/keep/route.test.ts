@@ -17,23 +17,23 @@ beforeEach(() => {
 });
 describe("Move to Inbox", () => {
   it("keeps only the selected item in the authorized workspace", async () => {
-    expect((await PATCH(request, { params: { id } })).status).toBe(200);
+    expect((await PATCH(request, { params: Promise.resolve({ id }) })).status).toBe(200);
     expect(m.rpc).toHaveBeenCalledWith("keep_inbox_conversation", { p_business: "business", p_owner: "owner", p_id: id });
   });
   it("requires a usable plan and a fresh workspace", async () => {
     m.allowed.mockReturnValue(false);
-    expect((await PATCH(request, { params: { id } })).status).toBe(403);
+    expect((await PATCH(request, { params: Promise.resolve({ id }) })).status).toBe(403);
     m.workspace.mockResolvedValue({ ok: false, response: NextResponse.json({}, { status: 401 }) });
-    expect((await PATCH(request, { params: { id } })).status).toBe(401);
+    expect((await PATCH(request, { params: Promise.resolve({ id }) })).status).toBe(401);
     expect(m.rpc).not.toHaveBeenCalled();
   });
   it("allows a safe retry if the database is temporarily unreachable", async () => {
     m.rpc.mockRejectedValue(new Error("unavailable"));
-    expect((await PATCH(request, { params: { id } })).status).toBe(503);
+    expect((await PATCH(request, { params: Promise.resolve({ id }) })).status).toBe(503);
   });
   it("refuses malformed IDs and reports stale or screened selections", async () => {
-    expect((await PATCH(request, { params: { id: "not-a-uuid" } })).status).toBe(400);
+    expect((await PATCH(request, { params: Promise.resolve({ id: "not-a-uuid" }) })).status).toBe(400);
     m.rpc.mockResolvedValue({ error: { message: "conversation_selection_changed" } });
-    expect((await PATCH(request, { params: { id } })).status).toBe(409);
+    expect((await PATCH(request, { params: Promise.resolve({ id }) })).status).toBe(409);
   });
 });

@@ -12,7 +12,7 @@ export default async function SignupPage() {
   > = null;
 
   try {
-    hostIdentity = await resolveStrictAuthCallbackOrigin(headers().get("host"));
+    hostIdentity = await resolveStrictAuthCallbackOrigin((await headers()).get("host"));
   } catch {
     // Only an explicit direct-host result may render public account creation.
   }
@@ -20,7 +20,7 @@ export default async function SignupPage() {
   if (hostIdentity?.kind === "direct") {
     // Set by the coupon email's start button. Absent for everyone else, in
     // which case signup is exactly what it has always been.
-    const giftCode = giftCodeFromCookieHeader(headers().get("cookie"));
+    const giftCode = giftCodeFromCookieHeader((await headers()).get("cookie"));
     return giftCode ? <PublicSignupForm giftCode={giftCode} /> : <PublicSignupForm />;
   }
 

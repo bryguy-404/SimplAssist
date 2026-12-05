@@ -14,15 +14,14 @@ export const metadata: Metadata = {
 };
 
 interface UnsubscribePageProps {
-  searchParams?: {
+  searchParams?: Promise<{
     token?: string | string[];
-  };
+  }>;
 }
 
-export default function WaitlistUnsubscribePage({
-  searchParams,
-}: UnsubscribePageProps) {
+export default async function WaitlistUnsubscribePage(props: UnsubscribePageProps) {
   noStore();
+  const searchParams = await props.searchParams;
 
   const token =
     typeof searchParams?.token === "string" ? searchParams.token : "";

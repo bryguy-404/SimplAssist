@@ -15,12 +15,13 @@ export const dynamic = "force-dynamic";
 
 type SearchParams = Record<string, string | string[] | undefined>;
 
-export default async function SetPasswordPage({
-  searchParams = {},
-}: {
-  searchParams?: SearchParams;
-}) {
+export default async function SetPasswordPage(
+  props: {
+    searchParams?: Promise<SearchParams>;
+  }
+) {
   noStore();
+  const searchParams = (await props.searchParams) ?? {};
 
   if (isExactInvalidResetLinkState(searchParams)) {
     return <InvalidResetLink />;
@@ -32,14 +33,14 @@ export default async function SetPasswordPage({
   if (mode === "reset") {
     const origin = passwordResetOriginForWorkspaceHost(
       access.hostKind,
-      headers().get("host"),
+      (await headers()).get("host"),
     );
     if (
       !origin ||
       !verifyPasswordResetIntent(
         access.user.id,
         origin,
-        cookies().get(PASSWORD_RESET_INTENT_COOKIE)?.value,
+        (await cookies()).get(PASSWORD_RESET_INTENT_COOKIE)?.value,
       )
     ) {
       return <InvalidResetLink />;

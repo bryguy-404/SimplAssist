@@ -18,10 +18,13 @@ export function generateMetadata(): Metadata {
 
 /** Visual verification only. Uses the real presentation components with made-up
  * values and provides no form, provider action, authentication, or API request. */
-export default function SharedRegistrationPreview({ searchParams }: {
-  searchParams?: { state?: string; view?: string };
-}) {
+export default async function SharedRegistrationPreview(
+  props: {
+    searchParams?: Promise<{ state?: string; view?: string }>;
+  }
+) {
   assertDemoPagesEnabled();
+  const searchParams = await props.searchParams;
   const status = searchParams?.state === "revoked" ? "revoked" : searchParams?.state === "active" ? "active" : "approved";
   const publicView = searchParams?.view === "public";
   const overview: ReviewSmsOverview = {

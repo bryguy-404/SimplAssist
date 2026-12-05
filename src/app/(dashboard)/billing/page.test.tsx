@@ -274,7 +274,9 @@ describe("BillingPage", () => {
         },
       });
 
-      const html = renderToStaticMarkup(await BillingPage({ searchParams }));
+      const html = renderToStaticMarkup(await BillingPage({
+        searchParams: searchParams && Promise.resolve(searchParams),
+      }));
 
       expect(mocks.redirect).not.toHaveBeenCalled();
       expect(html).toContain("Billing");
@@ -683,7 +685,9 @@ describe("BillingPage", () => {
         },
       });
 
-      await expect(BillingPage({ searchParams })).rejects.toThrow(
+      await expect(BillingPage({
+        searchParams: searchParams && Promise.resolve(searchParams),
+      })).rejects.toThrow(
         "redirect:/dashboard",
       );
 

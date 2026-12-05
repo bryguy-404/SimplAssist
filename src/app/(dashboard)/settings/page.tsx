@@ -62,13 +62,14 @@ function SettingsGroup({
 }
 
 type SettingsPageProps = {
-  searchParams?: {
+  searchParams?: Promise<{
     calendar?: string | string[];
-  };
+  }>;
 };
 
-export default async function SettingsPage({ searchParams }: SettingsPageProps) {
+export default async function SettingsPage(props: SettingsPageProps) {
   await requireWorkspacePageAccess();
+  const searchParams = await props.searchParams;
   const context = await getDashboardEntitledContext();
   if (context.status === 'unauthenticated') redirect('/login');
   if (context.status !== 'resolved') redirect('/onboarding');

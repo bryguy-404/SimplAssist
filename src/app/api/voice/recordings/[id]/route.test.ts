@@ -25,7 +25,7 @@ beforeEach(() => {
 describe("recording account access", () => {
   it.each([403, 503])("preserves a wrong-host/removed-owner or indeterminate workspace rejection (%s)", async (status) => {
     mocks.workspace.mockResolvedValue({ ok: false, response: NextResponse.json({ error: "workspace_access_denied" }, { status }) });
-    expect((await GET(request(), { params: { id: "recording" } })).status).toBe(status);
+    expect((await GET(request(), { params: Promise.resolve({ id: "recording" }) })).status).toBe(status);
     expect(mocks.from).not.toHaveBeenCalled();
     expect(mocks.proxy).not.toHaveBeenCalled();
   });
@@ -38,7 +38,7 @@ describe("recording account access", () => {
     session.select.mockReturnValue(session); session.eq.mockReturnValue(session);
     mocks.from.mockReturnValueOnce(recording).mockReturnValueOnce(session);
     mocks.proxy.mockResolvedValue(new Response("audio", { status: 200 }));
-    expect((await GET(request(), { params: { id: "recording" } })).status).toBe(200);
+    expect((await GET(request(), { params: Promise.resolve({ id: "recording" }) })).status).toBe(200);
     expect(session.eq).toHaveBeenCalledWith("business_id", "business");
     if (admin) expect(mocks.workspace).not.toHaveBeenCalled();
     else expect(recording.eq).toHaveBeenCalledWith("business_id", "business");
@@ -48,7 +48,7 @@ describe("recording account access", () => {
       ok: false,
       response: NextResponse.json({ error: "Sign in" }, { status: 401 }),
     });
-    expect((await GET(request(), { params: { id: "recording" } })).status).toBe(
+    expect((await GET(request(), { params: Promise.resolve({ id: "recording" }) })).status).toBe(
       401,
     );
     expect(mocks.from).not.toHaveBeenCalled();
@@ -67,7 +67,7 @@ describe("recording account access", () => {
     query.eq.mockReturnValue(query);
     mocks.from.mockReturnValue(query);
     expect(
-      (await GET(request(), { params: { id: "other-business-recording" } }))
+      (await GET(request(), { params: Promise.resolve({ id: "other-business-recording" }) }))
         .status,
     ).toBe(404);
     expect(query.eq).toHaveBeenCalledWith("business_id", "current-business");
@@ -90,7 +90,7 @@ describe("recording account access", () => {
     query.select.mockReturnValue(query);
     query.eq.mockReturnValue(query);
     mocks.from.mockReturnValue(query);
-    expect((await GET(request(), { params: { id: "recording" } })).status).toBe(
+    expect((await GET(request(), { params: Promise.resolve({ id: "recording" }) })).status).toBe(
       404,
     );
     expect(mocks.proxy).not.toHaveBeenCalled();

@@ -99,7 +99,7 @@ async function run(
     options.request ?? {},
   );
   const response = await actions[action].route(incoming, {
-    params: { provisioningId: options.id ?? JOB_ID },
+    params: Promise.resolve({ provisioningId: options.id ?? JOB_ID }),
   });
   return { incoming, response };
 }
@@ -159,7 +159,7 @@ describe.each(["dismiss", "restore"] as const)(
       );
 
       const response = await actions[action].route(incoming, {
-        params: { provisioningId: "not-a-uuid" },
+        params: Promise.resolve({ provisioningId: "not-a-uuid" }),
       });
 
       expect(response.status).toBe(404);
@@ -234,7 +234,7 @@ describe.each(["dismiss", "restore"] as const)(
           },
         );
         const response = await actions[action].route(incoming, {
-          params: { provisioningId: "not-a-uuid" },
+          params: Promise.resolve({ provisioningId: "not-a-uuid" }),
         });
 
         expect(response.status).toBe(403);
@@ -257,7 +257,7 @@ describe.each(["dismiss", "restore"] as const)(
           },
         );
         const response = await actions[action].route(incoming, {
-          params: { provisioningId: "not-a-uuid" },
+          params: Promise.resolve({ provisioningId: "not-a-uuid" }),
         });
 
         expect(response.status).toBe(400);
@@ -284,7 +284,7 @@ describe.each(["dismiss", "restore"] as const)(
     it("returns job_not_found for an invalid UUID before consuming malformed JSON", async () => {
       const incoming = request(action, {}, { rawBody: "{" });
       const response = await actions[action].route(incoming, {
-        params: { provisioningId: "../../admin" },
+        params: Promise.resolve({ provisioningId: "../../admin" }),
       });
 
       expect(response.status).toBe(404);

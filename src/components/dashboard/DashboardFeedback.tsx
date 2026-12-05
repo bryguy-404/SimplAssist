@@ -170,7 +170,7 @@ export function FeedbackCard({ invitation, close, send = feedbackAction }: {
 export default function DashboardFeedback() {
   const [invitation, setInvitation] = useState<Invitation | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const visitId = useRef<string>();
+  const visitId = useRef<string | undefined>(undefined);
   const interacted = useRef(false);
 
   useEffect(() => {

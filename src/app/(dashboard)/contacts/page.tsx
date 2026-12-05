@@ -6,12 +6,13 @@ import { getDashboardBusinessContext } from "@/lib/dashboard/context";
 import { requireWorkspacePageAccess } from "@/lib/customer/workspaceRouteResponse.server";
 import { isEmailReviewsEnabledForBusiness } from "@/lib/reviews/config";
 
-export default async function ContactsPage({
-  searchParams,
-}: {
-  searchParams?: { contact?: string | string[] };
-}) {
+export default async function ContactsPage(
+  props: {
+    searchParams?: Promise<{ contact?: string | string[] }>;
+  }
+) {
   await requireWorkspacePageAccess();
+  const searchParams = await props.searchParams;
   const context = await getDashboardBusinessContext();
   if (context.status === "unauthenticated") redirect("/login");
   if (context.status !== "resolved") redirect("/onboarding");

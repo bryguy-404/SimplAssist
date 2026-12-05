@@ -5,12 +5,13 @@ import { getDashboardBusinessContext } from "@/lib/dashboard/context";
 import { requireWorkspacePageAccess } from "@/lib/customer/workspaceRouteResponse.server";
 import { isEmailReviewsEnabledForBusiness } from "@/lib/reviews/config";
 
-export default async function ReviewsPage({
-  searchParams,
-}: {
-  searchParams?: { customer?: string | string[]; tab?: string | string[] };
-}) {
+export default async function ReviewsPage(
+  props: {
+    searchParams?: Promise<{ customer?: string | string[]; tab?: string | string[] }>;
+  }
+) {
   await requireWorkspacePageAccess();
+  const searchParams = await props.searchParams;
   const context = await getDashboardBusinessContext();
   if (context.status === "unauthenticated") redirect("/login");
   if (context.status !== "resolved") redirect("/onboarding");

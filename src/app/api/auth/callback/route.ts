@@ -221,7 +221,7 @@ async function invalidResetAfterVerification(
 ) {
   await clearResetSession(supabase);
   const response = resetRedirect(origin, true);
-  expireSupabaseAuthCookies(response, origin);
+  await expireSupabaseAuthCookies(response, origin);
   return response;
 }
 
@@ -238,10 +238,10 @@ function expireResetIntentCookie(response: NextResponse, origin: string): void {
   });
 }
 
-function expireSupabaseAuthCookies(
+async function expireSupabaseAuthCookies(
   response: NextResponse,
   origin: string,
-): void {
+): Promise<void> {
   const names = new Set<string>();
   const baseName = supabaseAuthCookieBaseName();
   if (baseName) {
@@ -252,7 +252,7 @@ function expireSupabaseAuthCookies(
   }
 
   try {
-    for (const cookie of cookies().getAll()) {
+    for (const cookie of (await cookies()).getAll()) {
       if (baseName && (cookie.name === baseName || cookie.name.startsWith(`${baseName}.`))) {
         names.add(cookie.name);
       }

@@ -126,6 +126,8 @@ export function AdminAccountFilters({
               <span aria-hidden>×</span>
             </a>
           ))}
+          {/* A plain link on purpose: a full page load resets the native filter form. */}
+          {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
           <a
             href="/admin"
             className="ml-1 text-xs font-medium text-stone-500 underline decoration-stone-300 underline-offset-4 transition-colors hover:text-[var(--brand-primary-active)] dark:text-stone-400 dark:hover:text-[var(--brand-primary-dark)]"

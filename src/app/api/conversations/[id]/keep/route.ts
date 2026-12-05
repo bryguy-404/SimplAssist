@@ -4,9 +4,10 @@ import { requireFreshWorkspaceRouteAccess } from "@/lib/customer/workspaceRouteR
 import { canUseFeature, resolveBusinessEntitlements } from "@/lib/billing/entitlements";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 
-export async function PATCH(_request: NextRequest, { params }: { params: { id: string } }) {
+export async function PATCH(_request: NextRequest, props: { params: Promise<{ id: string }> }) {
   const workspace = await requireFreshWorkspaceRouteAccess();
   if (!workspace.ok) return workspace.response;
+  const params = await props.params;
   if (!z.string().uuid().safeParse(params.id).success) return NextResponse.json({ error: "Invalid conversation." }, { status: 400 });
   const { business, user } = workspace.access;
   try {

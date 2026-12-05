@@ -11,7 +11,7 @@ import {
 import { supabaseAdmin } from "@/lib/supabase/admin";
 
 type RouteContext = {
-  params: { partnerId: string };
+  params: Promise<{ partnerId: string }>;
 };
 
 const partnerIdSchema = z.string().uuid();
@@ -54,7 +54,7 @@ export async function GET(_request: NextRequest, context: RouteContext) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  const parsedId = partnerIdSchema.safeParse(context.params.partnerId);
+  const parsedId = partnerIdSchema.safeParse((await context.params).partnerId);
   if (!parsedId.success) {
     return NextResponse.json({ error: "Partner not found" }, { status: 404 });
   }
@@ -80,7 +80,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  const parsedId = partnerIdSchema.safeParse(context.params.partnerId);
+  const parsedId = partnerIdSchema.safeParse((await context.params).partnerId);
   if (!parsedId.success) {
     return NextResponse.json({ error: "Partner not found" }, { status: 404 });
   }

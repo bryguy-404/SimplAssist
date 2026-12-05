@@ -6,11 +6,9 @@ import { telnyx } from "@/lib/messaging/client";
 import { proxyVoiceRecording } from "@/lib/voice/recording";
 
 export const dynamic = "force-dynamic";
-export async function GET(
-  request: NextRequest,
-  { params }: { params: { id: string } },
-) {
+export async function GET(request: NextRequest, props: { params: Promise<{ id: string }> }) {
   const admin = await getAdminUser();
+  const params = await props.params;
   let businessId: string | null = null;
   if (!admin) {
     const workspace = await requireFreshWorkspaceRouteAccess();

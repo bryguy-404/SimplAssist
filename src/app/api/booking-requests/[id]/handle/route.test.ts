@@ -31,7 +31,7 @@ function request(body?: string) {
 }
 
 function context(id: string = REQUEST_ID) {
-  return { params: { id } };
+  return { params: Promise.resolve({ id }) };
 }
 
 function deferred<T>() {

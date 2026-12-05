@@ -121,7 +121,7 @@ export function WebsiteAnalytics({ measurementId }: { measurementId: string }) {
   const [loadTag, setLoadTag] = useState(false);
   const [calm, setCalm] = useState(false);
   const [farewell, setFarewell] = useState<DotFarewell | null>(null);
-  const farewellTimer = useRef<number>();
+  const farewellTimer = useRef<number | undefined>(undefined);
   const pricingViews = useRef(new Set<string>());
 
   useEffect(() => () => window.clearTimeout(farewellTimer.current), []);

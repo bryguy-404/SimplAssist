@@ -138,7 +138,7 @@ async function resolveWorkspaceAccess(): Promise<WorkspaceAccess> {
 
   let requestHostname: string | null;
   try {
-    requestHostname = normalizeHostHeader(headers().get("host"));
+    requestHostname = normalizeHostHeader((await headers()).get("host"));
   } catch {
     return { status: "lookup_failed" };
   }

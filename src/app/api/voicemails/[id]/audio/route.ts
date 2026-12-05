@@ -11,12 +11,10 @@ export const dynamic = "force-dynamic";
  * for. The lookup is scoped to that business, so another account's recording
  * id is indistinguishable from one that does not exist.
  */
-export async function GET(
-  request: NextRequest,
-  { params }: { params: { id: string } },
-) {
+export async function GET(request: NextRequest, props: { params: Promise<{ id: string }> }) {
   const workspace = await requireFreshWorkspaceRouteAccess();
   if (!workspace.ok) return workspace.response;
+  const params = await props.params;
   let voicemail;
   try {
     voicemail = await loadVoicemailForPlayback(

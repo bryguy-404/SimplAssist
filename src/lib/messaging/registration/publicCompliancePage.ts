@@ -15,6 +15,9 @@ const VETTED_NEXT_THEMES_BOOTSTRAP_SHA256 = new Set([
   // Light-default bootstraps (production build and direct server render).
   "2fcc63a7b7e5aa35b4459ca209e3390472a9fdb5951b695483adb3b6516ddc33",
   "bd0b177340f526f609edc7de2b397518ab2df04b53c3bf82bb539ab697920143",
+  // The same light-default bootstrap as minified by the Next 15.5.29 build
+  // (identical logic, different variable names).
+  "27d7191d97f99d565bb26ecfab173c46c511bf50085e43206e17eb66fa0eb3f0",
   // Retain the system-default variants for pages served during rollout.
   // next build production-minified output (Next 14.2.35).
   "c9afcb6ed47807709be72af67988b6e04600a8222877f3bbac307ffb0799c080",
@@ -827,8 +830,10 @@ function isCanonicalNextStaticStylesheetSource(source: string): boolean {
 }
 
 function isValidNextFlightBootstrap(scriptText: string): boolean {
+  // Next 14 writes the opening pair in one script; Next 15 writes only the
+  // first half here and the rest as ordinary push scripts.
   if (
-    /^\(self\.__next_f=self\.__next_f\|\|\[\]\)\.push\(\[0\]\);self\.__next_f\.push\(\[2,null\]\)\s*;?$/.test(
+    /^\(self\.__next_f=self\.__next_f\|\|\[\]\)\.push\(\[0\]\)(?:;self\.__next_f\.push\(\[2,null\]\))?\s*;?$/.test(
       scriptText
     )
   ) {

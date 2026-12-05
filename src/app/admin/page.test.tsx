@@ -499,13 +499,13 @@ describe("AdminPage server-side filters", () => {
 
     const html = renderToStaticMarkup(
       await AdminPage({
-        searchParams: {
+        searchParams: Promise.resolve({
           lifecycle: "suspended",
           ownership: "partner",
           partner: partnerId,
           plan: "full",
           q: "  River City Dental  ",
-        },
+        }),
       }),
     );
 
@@ -533,13 +533,13 @@ describe("AdminPage server-side filters", () => {
 
   it("normalizes repeated and invalid values independently before the RPC", async () => {
     await AdminPage({
-      searchParams: {
+      searchParams: Promise.resolve({
         lifecycle: ["live", "onboarding"],
         ownership: "direct",
         partner: "20000000-0000-4000-a045-000000000001",
         plan: "enterprise",
         q: "  Dental  ",
-      },
+      }),
     });
 
     expect(mocks.loadHealthList).toHaveBeenCalledWith({
@@ -584,14 +584,14 @@ describe("AdminPage account pagination", () => {
 
     const html = renderToStaticMarkup(
       await AdminPage({
-        searchParams: {
+        searchParams: Promise.resolve({
           lifecycle: "live",
           ownership: "partner",
           partner: partnerId,
           plan: "full",
           q: "  River City Dental  ",
           page: "2",
-        },
+        }),
       }),
     );
 
@@ -612,7 +612,7 @@ describe("AdminPage account pagination", () => {
     mocks.loadHealthList.mockResolvedValue(accountRecords(23));
 
     const html = renderToStaticMarkup(
-      await AdminPage({ searchParams: { page: "99" } }),
+      await AdminPage({ searchParams: Promise.resolve({ page: "99" }) }),
     );
 
     expect(html).not.toContain(">Business 20</p>");

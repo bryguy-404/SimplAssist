@@ -14,14 +14,14 @@ beforeEach(() => {
 describe("owner transcript route", () => {
   it.each([401, 403, 503])("honors fresh unauthenticated, removed-owner and unavailable-workspace denial (%s)", async (status) => {
     mocks.access.mockResolvedValue({ ok: false, response: NextResponse.json({ error: "access" }, { status }) });
-    expect((await GET(request, { params: { id: "voice" } })).status).toBe(status);
+    expect((await GET(request, { params: Promise.resolve({ id: "voice" }) })).status).toBe(status);
     expect(mocks.load).not.toHaveBeenCalled();
   });
 
   it("uses the current workspace, ignores caller-supplied business and returns explicit private data", async () => {
     const transcript = { conversationId: "voice", callInProgress: false, turns: [], truncated: false };
     mocks.load.mockResolvedValue(transcript);
-    const response = await GET(request, { params: { id: "voice" } });
+    const response = await GET(request, { params: Promise.resolve({ id: "voice" }) });
     expect(mocks.access).toHaveBeenCalledOnce();
     expect(mocks.load).toHaveBeenCalledWith("current-business", "voice");
     expect(response.status).toBe(200);
@@ -32,7 +32,7 @@ describe("owner transcript route", () => {
 
   it("does not reveal whether a missing or other-business voice conversation exists", async () => {
     mocks.load.mockResolvedValue(null);
-    const response = await GET(request, { params: { id: "foreign" } });
+    const response = await GET(request, { params: Promise.resolve({ id: "foreign" }) });
     expect(response.status).toBe(404);
     expect(response.headers.get("cache-control")).toContain("no-store");
     expect(await response.json()).toEqual({ error: "Call not found" });
@@ -40,7 +40,7 @@ describe("owner transcript route", () => {
 
   it("reports retryable read failure without leaking fragments or provider details", async () => {
     mocks.load.mockRejectedValue(new Error("private caller and provider data"));
-    const response = await GET(request, { params: { id: "voice" } });
+    const response = await GET(request, { params: Promise.resolve({ id: "voice" }) });
     expect(response.status).toBe(503);
     expect(response.headers.get("cache-control")).toContain("no-store");
     expect(await response.json()).toEqual({ error: "Call transcript is temporarily unavailable", retryable: true });

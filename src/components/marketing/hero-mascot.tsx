@@ -51,8 +51,8 @@ const TALL_ON_LEFT = /[A-Zbhkl]/;
 // data-land="0", "1" and "2" in hop order, which need not be reading order.
 // Returns true once the dot is standing on the "i".
 function useMascotEntrance(
-  phrase: RefObject<HTMLSpanElement>,
-  track: RefObject<HTMLSpanElement>,
+  phrase: RefObject<HTMLSpanElement | null>,
+  track: RefObject<HTMLSpanElement | null>,
 ) {
   // The dot stays calm (no tricks of its own) until it has landed.
   const [landed, setLanded] = useState(false);
@@ -124,7 +124,7 @@ function useMascotEntrance(
 }
 
 // The "i" itself: its own dot is clipped off and the mascot rests in its place.
-function MascotI({ track, landed }: { track: RefObject<HTMLSpanElement>; landed: boolean }) {
+function MascotI({ track, landed }: { track: RefObject<HTMLSpanElement | null>; landed: boolean }) {
   /* Kept on one line: a line break between the letters would add a space. */
   return (
     <><span aria-hidden="true" className={styles.anchor}><span ref={track} className={styles.track}><span className={styles.runner}><span className={styles.hopper}><span className={styles.spinner}><MascotDot size="0.34em" calm={!landed} className={styles.face} /></span></span></span></span></span><span className={styles.stem}>i</span></>

@@ -6,12 +6,13 @@ import { VoiceCallFeedback } from "../VoicePilotControls";
 import { formatPhoneForDisplay } from "@/lib/phone/display";
 
 export const dynamic = "force-dynamic";
-export default async function VoiceCallPage({
-  params,
-}: {
-  params: { id: string };
-}) {
+export default async function VoiceCallPage(
+  props: {
+    params: Promise<{ id: string }>;
+  }
+) {
   await requireAdminUser();
+  const params = await props.params;
   const details = await loadVoiceCallDetails(params.id);
   if (!details) notFound();
   const { session, usage, recordings, fragments, actions } = details;

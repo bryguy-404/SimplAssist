@@ -3,10 +3,8 @@ import { publicReviewId, reviewPublicPage } from "@/lib/reviews/public.server";
 import { validateGoogleReviewUrl } from "@/lib/reviews/domain";
 import { reviewRpc } from "@/lib/reviews/service.server";
 export const dynamic = "force-dynamic";
-export async function GET(
-  _request: Request,
-  { params }: { params: { token: string } },
-) {
+export async function GET(_request: Request, props: { params: Promise<{ token: string }> }) {
+  const params = await props.params;
   const id = publicReviewId(params.token, "review");
   if (!id)
     return reviewPublicPage(

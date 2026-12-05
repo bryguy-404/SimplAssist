@@ -10,7 +10,8 @@ const headers = {
   'X-Robots-Tag': 'noindex, nofollow',
 };
 
-export async function GET(_request: NextRequest, { params }: { params: { token: string } }) {
+export async function GET(_request: NextRequest, props: { params: Promise<{ token: string }> }) {
+  const params = await props.params;
   try {
     const target = await resolveBookingAlertLink(params.token);
     return new NextResponse(null, { status: 303, headers: { ...headers, Location: target } });

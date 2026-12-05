@@ -18,12 +18,10 @@ const serviceUnavailableResponse = () =>
     { status: 503 }
   );
 
-export async function POST(
-  _request: NextRequest,
-  { params }: { params: { id: string } }
-) {
+export async function POST(_request: NextRequest, props: { params: Promise<{ id: string }> }) {
   const workspace = await requireWorkspaceRouteAccess();
   if (!workspace.ok) return workspace.response;
+  const params = await props.params;
 
   const parsedRequestId = bookingRequestIdSchema.safeParse(params.id);
   if (!parsedRequestId.success) return notFoundResponse();

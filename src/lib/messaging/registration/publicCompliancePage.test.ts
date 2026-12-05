@@ -35,6 +35,9 @@ const spanishCopy = buildSmsComplianceCopy({
   privacyUrl: PRIVACY_HREF,
   language: "es",
 });
+// The light-default theme bootstrap exactly as the Next 15.5.29 build minifies it.
+const NEXT_15_LIGHT_THEMES_SCRIPT =
+  "((a,b,c,d,e,f,g,h)=>{let i=document.documentElement,j=[\"light\",\"dark\"];function k(b){var c;(Array.isArray(a)?a:[a]).forEach(a=>{let c=\"class\"===a,d=c&&f?e.map(a=>f[a]||a):e;c?(i.classList.remove(...d),i.classList.add(f&&f[b]?f[b]:b)):i.setAttribute(a,b)}),c=b,h&&j.includes(c)&&(i.style.colorScheme=c)}if(d)k(d);else try{let a=localStorage.getItem(b)||c,d=g&&\"system\"===a?window.matchMedia(\"(prefers-color-scheme: dark)\").matches?\"dark\":\"light\":a;k(d)}catch(a){}})(\"class\",\"theme\",\"light\",null,[\"light\",\"dark\"],null,true,true)";
 const NEXT_THEMES_SCRIPT =
   '((e,t,r,n,o,l,a,i)=>{let u=document.documentElement,s=["light","dark"];function c(t){(Array.isArray(e)?e:[e]).forEach(e=>{let r="class"===e,n=r&&l?o.map(e=>l[e]||e):o;r?(u.classList.remove(...n),u.classList.add(l&&l[t]?l[t]:t)):u.setAttribute(e,t)}),i&&s.includes(t)&&(u.style.colorScheme=t)}if(n)c(n);else try{let e=localStorage.getItem(t)||r,n=a&&"system"===e?window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light":e;c(n)}catch(e){}})("class","theme","system",null,["light","dark"],null,true,true)';
 const ROOT_BRAND_STYLE = [
@@ -1208,6 +1211,32 @@ describe("verifyPublishedCompliancePage", () => {
       await expect(
         verifyPublishedCompliancePage(VERIFY_ARGS)
       ).resolves.toBeUndefined();
+    });
+
+    it("accepts the framework bootstraps written by the Next 15 build", async () => {
+      const scripts = [
+        "<script>(self.__next_f=self.__next_f||[]).push([0])</script>",
+        "<script>self.__next_f.push([2,null])</script>",
+        `<script>${NEXT_15_LIGHT_THEMES_SCRIPT}</script>`,
+      ].join("");
+      vi.mocked(fetch).mockResolvedValue(
+        htmlResponse(validHtml().replace("</head>", `${scripts}</head>`))
+      );
+
+      await expect(
+        verifyPublishedCompliancePage(VERIFY_ARGS)
+      ).resolves.toBeUndefined();
+    });
+
+    it.each([
+      "(self.__next_f=self.__next_f||[]).push([0]);document.body.hidden=true",
+      '$RC("B:0","S:0")',
+      "requestAnimationFrame(function(){$RT=performance.now()});",
+    ])("rejects the inline script %s", async (script) => {
+      await expectRejected(
+        validHtml().replace("</head>", `<script>${script}</script></head>`),
+        "executable script"
+      );
     });
 
     it("rejects an inline redirect script", async () => {

@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { getCanonicalAppOrigin } from "@/lib/branding/defaultBrand";
 
+// Built once and served as a fixed response, exactly as Next.js 14 did by
+// default for a GET handler that reads nothing from the request. Next.js 15
+// would otherwise run it on every request.
+export const dynamic = "force-static";
+
 export async function GET() {
   const canonicalPublicApiOrigin = getCanonicalAppOrigin();
   const js = `(function() {

@@ -15,11 +15,15 @@ import { MAX_CONVERSATION_DELETE_BATCH } from "./deletion";
 
 const idsSchema = z.array(z.string().uuid()).min(1).max(MAX_CONVERSATION_DELETE_BATCH);
 
-/** Single deletion: the access check runs before anything else. */
+/**
+ * Single deletion: the access check runs before anything else. The ids may be
+ * given as a promise (route params are one since Next.js 15); it is resolved
+ * only after the check.
+ */
 export async function deleteConversations(input: unknown) {
   const workspace = await requireFreshWorkspaceRouteAccess();
   if (!workspace.ok) return workspace.response;
-  return deleteForWorkspace(workspace.access, input);
+  return deleteForWorkspace(workspace.access, await input);
 }
 
 /** Bulk deletion: the access check runs before the request body is read. */

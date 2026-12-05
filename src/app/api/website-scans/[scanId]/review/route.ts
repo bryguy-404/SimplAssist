@@ -17,14 +17,12 @@ import {
 import { saveWebsiteScanReview } from "@/lib/website-scans/ownerActions.server";
 import { loadWebsiteScan } from "@/lib/website-scans/ownerRepository.server";
 
-export async function PATCH(
-  request: NextRequest,
-  { params }: { params: { scanId: string } },
-) {
+export async function PATCH(request: NextRequest, props: { params: Promise<{ scanId: string }> }) {
   const workspace = await requireWorkspaceRouteAccess();
   if (!workspace.ok) {
     return markWebsiteScanResponseNoStore(workspace.response);
   }
+  const params = await props.params;
   const { business, user } = workspace.access;
   const rolloutDenied = websiteScanRolloutDenied(business.id);
   if (rolloutDenied) return rolloutDenied;

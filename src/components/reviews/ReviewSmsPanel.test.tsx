@@ -32,6 +32,11 @@ const overview: ReviewSmsOverview = {
   eligibleSource: "direct",
   price: { monthlyCents: 2000, activationCents: 2500, includedParts: 250 },
 };
+// Matches an <input> by name that also carries a boolean attribute, whatever
+// order (or letter case) React writes the attributes in.
+function inputWith(name: string, attribute: "readonly" | "required"): RegExp {
+  return new RegExp(`<input(?=[^>]*\\sname="${name}")(?=[^>]*\\s${attribute}="")`, "i");
+}
 function render(value: ReviewSmsOverview | null, extraStates: unknown[] = []) {
   harness.states = [value, ...extraStates];
   harness.cursor = 0;
@@ -80,15 +85,15 @@ describe("review texting pricing and lifecycle presentation", () => {
     expect(html).toContain("show only the city and state");
     expect(html).toContain("Each business needs its own approved review-text program and number");
     for (const name of ["legalBusinessName", "address", "city", "zip"]) {
-      expect(html).toMatch(new RegExp(`<input[^>]*name="${name}"[^>]*readonly=""`));
+      expect(html).toMatch(inputWith(name, "readonly"));
     }
     for (const name of ["authorizedRepName", "authorizedRepEmail", "authorizedRepPhone"]) {
-      expect(html).toMatch(new RegExp(`<input[^>]*name="${name}"[^>]*required=""`));
-      expect(html).not.toMatch(new RegExp(`<input[^>]*name="${name}"[^>]*readonly=""`));
+      expect(html).toMatch(inputWith(name, "required"));
+      expect(html).not.toMatch(inputWith(name, "readonly"));
     }
     expect(html).toContain("Enter the representative authorized to manage texting for this business");
-    expect(html).toMatch(/<select[^>]*name="state"[^>]*disabled=""/);
-    expect(html).toMatch(/<select[^>]*name="entityType"[^>]*disabled=""/);
+    expect(html).toMatch(/<select(?=[^>]*\sname="state")(?=[^>]*\sdisabled="")/);
+    expect(html).toMatch(/<select(?=[^>]*\sname="entityType")(?=[^>]*\sdisabled="")/);
     expect(html).not.toContain('name="ein"');
   });
   it("does not promise address privacy for an existing full-address account", () => {
@@ -99,7 +104,7 @@ describe("review texting pricing and lifecycle presentation", () => {
     expect(html).toContain("registered business address is used for carrier approval");
     expect(html).not.toContain("show only the city and state");
     for (const name of ["authorizedRepName", "authorizedRepEmail", "authorizedRepPhone"]) {
-      expect(html).toMatch(new RegExp(`<input[^>]*name="${name}"[^>]*readonly=""`));
+      expect(html).toMatch(inputWith(name, "readonly"));
     }
   });
   it.each([null, "draft", "ready_unpaid"])("offers no new paid setup when shared registration is revoked (%s)", (state) => {

@@ -99,7 +99,7 @@ function makeInspectableRequest({
 }
 
 function routeParams(businessId = BUSINESS_ID) {
-  return { params: { businessId } };
+  return { params: Promise.resolve({ businessId }) };
 }
 
 function expectPrivateNoStore(response: Response) {

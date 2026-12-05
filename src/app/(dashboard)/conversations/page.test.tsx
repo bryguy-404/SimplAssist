@@ -29,17 +29,17 @@ describe("server-paginated inbox page", () => {
     [["spam", "inbox"], "inbox"],
   ] as const)("opens the requested folder for %j", async (value, expected) => {
     const folder = typeof value === "string" ? value : [...value];
-    renderToStaticMarkup(await ConversationsPage({ searchParams: { folder } }));
+    renderToStaticMarkup(await ConversationsPage({ searchParams: Promise.resolve({ folder }) }));
     expect(m.readPage).toHaveBeenCalledWith("business", "owner", expect.objectContaining({ folder: expected }));
     expect(m.layout).toHaveBeenCalledWith(expect.objectContaining({ initialPage: expect.objectContaining({ folder: expected }) }));
   });
   it("opens an authorized deep link in the correct folder even outside the loaded page", async () => {
-    renderToStaticMarkup(await ConversationsPage({ searchParams: { conversation: callId } }));
+    renderToStaticMarkup(await ConversationsPage({ searchParams: Promise.resolve({ conversation: callId }) }));
     expect(m.readPage).toHaveBeenCalledWith("business", "owner", { folder: "inbox", channel: "all", search: "", focus: callId });
     expect(m.layout).toHaveBeenCalledWith(expect.objectContaining({ initialSelectedId: callId, initialPage: expect.objectContaining({ folder: "spam", selected: call }) }));
   });
   it.each([undefined, "", "invalid", [callId]])("ignores invalid/repeated focus %s", async conversation => {
-    renderToStaticMarkup(await ConversationsPage({ searchParams: { conversation } }));
+    renderToStaticMarkup(await ConversationsPage({ searchParams: Promise.resolve({ conversation }) }));
     expect(m.readPage).toHaveBeenCalledWith("business", "owner", expect.objectContaining({ focus: undefined }));
     expect(m.layout).toHaveBeenCalledWith(expect.objectContaining({ initialSelectedId: undefined }));
   });

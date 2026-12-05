@@ -154,6 +154,10 @@ export class FirecrawlWebsiteProvider implements WebsiteCrawlProvider {
           onlyMainContent: true,
           removeBase64Images: true,
           timeout: 30_000,
+          // Newer SDK versions otherwise wait and retry (up to 20 minutes)
+          // when a page is still processing. Keep the retry a single
+          // bounded request, as it has always been.
+          autoResume: false,
         });
         return normalizeDocument(document, sourceUrl);
       })

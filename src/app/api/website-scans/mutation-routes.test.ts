@@ -105,7 +105,7 @@ describe('website scan review mutation routes', () => {
   it('passes the complete draft and optimistic revision to autosave', async () => {
     const response = await saveReview(
       request('PATCH', { expectedVersion: 2, draft }),
-      { params: { scanId: SCAN_ID } }
+      { params: Promise.resolve({ scanId: SCAN_ID }) }
     );
 
     expect(response.status).toBe(200);
@@ -128,7 +128,7 @@ describe('website scan review mutation routes', () => {
         idempotencyKey: PUBLISH_ID,
         draft,
       }),
-      { params: { scanId: SCAN_ID } }
+      { params: Promise.resolve({ scanId: SCAN_ID }) }
     );
 
     expect(response.status).toBe(200);
@@ -152,7 +152,7 @@ describe('website scan review mutation routes', () => {
         idempotencyKey: PUBLISH_ID,
         draft: { ...draft, rawMarkdown: 'must never round-trip' },
       }),
-      { params: { scanId: SCAN_ID } }
+      { params: Promise.resolve({ scanId: SCAN_ID }) }
     );
 
     expect(response.status).toBe(400);
@@ -176,7 +176,7 @@ describe('website scan review mutation routes', () => {
       new NextRequest(`http://localhost/api/website-scans/${SCAN_ID}/retry`, {
         method: 'POST',
       }),
-      { params: { scanId: SCAN_ID } }
+      { params: Promise.resolve({ scanId: SCAN_ID }) }
     );
 
     expect(response.status).toBe(202);

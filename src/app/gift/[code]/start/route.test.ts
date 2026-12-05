@@ -19,7 +19,7 @@ import { GET } from "./route";
 function start(code: string, host = "simplassist.com") {
   return GET(
     new NextRequest(`http://localhost:8080/gift/${code}/start`, { headers: { host } }),
-    { params: { code } },
+    { params: Promise.resolve({ code }) },
   );
 }
 

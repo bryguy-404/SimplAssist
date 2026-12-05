@@ -56,8 +56,9 @@ describe("AdminAccountFilters", () => {
       />,
     );
 
-    expect(html).toContain(
-      '<form action="/admin" method="get" aria-label="Filter accounts"',
+    // Attribute order differs between React versions, so match each one on its own.
+    expect(html).toMatch(
+      /<form(?=[^>]*\saction="\/admin")(?=[^>]*\smethod="get")(?=[^>]*\saria-label="Filter accounts")/,
     );
     expect(html).toContain('name="lifecycle"');
     expect(html).toContain("Account state");
@@ -65,7 +66,7 @@ describe("AdminAccountFilters", () => {
     expect(html).toContain('name="ownership"');
     expect(html).not.toContain('name="partner"');
     expect(html).toContain('name="plan"');
-    expect(html).toContain('type="search" name="q"');
+    expect(html).toMatch(/<input(?=[^>]*\stype="search")(?=[^>]*\sname="q")/);
     expect(html).toContain(
       'placeholder="Search by business name or contact email"',
     );

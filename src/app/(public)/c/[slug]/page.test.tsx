@@ -24,6 +24,8 @@ vi.mock("@/lib/branding/requestBrand.server", () => ({
 }));
 vi.mock("next/navigation", () => ({
   notFound: mocks.notFound,
+  // What the root layout sees while it renders a page from the public folder.
+  useSelectedLayoutSegment: () => "(public)",
 }));
 vi.mock("@/lib/theme-v2/ui", () => ({
   ThemeToggleV2: () => null,
@@ -372,10 +374,14 @@ describe("/c/[slug] compliance page", () => {
     const rootHtml = renderToStaticMarkup(
       await RootLayout({ children: page })
     );
-    const documentHtml = rootHtml.replace(
-      /(<html[^>]*>)/,
-      "$1<head><title>Compliance</title><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"></head>"
-    );
+    // React 19 writes the document's <head> itself; React 18 did not. Add the
+    // metadata Next.js would supply to whichever form was rendered.
+    const headContent =
+      "<title>Compliance</title><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">";
+    const documentHtml = rootHtml.includes("<head>")
+      ? rootHtml.replace("<head>", `<head>${headContent}`)
+      : rootHtml.replace(/(<html[^>]*>)/, `$1<head>${headContent}</head>`);
+    expect(documentHtml.match(/<head>/g)).toHaveLength(1);
 
     expect(documentHtml).not.toContain(
       "fixed bottom-4 right-4 z-50"

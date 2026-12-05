@@ -43,14 +43,23 @@ const preview: ReviewPreview = {
   estimatedEmails: 2,
 };
 const props = { overview, onClose: vi.fn(), onCreated: vi.fn() };
+// React 19 types an element's props as unknown, so name the few this test reads.
+type ProbedElement = ReactElement<{
+  children?: ReactNode;
+  id?: string;
+  type?: string;
+  disabled?: boolean;
+  onClick: () => unknown;
+  onChange: (event: unknown) => unknown;
+}>;
 function render() {
   harness.cursor = 0;
   return ReviewComposer(props);
 }
-function elements(node: ReactNode): ReactElement[] {
+function elements(node: ReactNode): ProbedElement[] {
   if (Array.isArray(node)) return node.flatMap(elements);
   if (!node || typeof node !== "object" || !("props" in node)) return [];
-  const element = node as ReactElement;
+  const element = node as ProbedElement;
   return [element, ...elements(element.props.children)];
 }
 function label(node: ReactNode): string {
@@ -59,7 +68,7 @@ function label(node: ReactNode): string {
     : typeof node === "string"
       ? node
       : node && typeof node === "object" && "props" in node
-        ? label((node as ReactElement).props.children)
+        ? label((node as ProbedElement).props.children)
         : "";
 }
 function confirmButton() {

@@ -20,8 +20,8 @@ beforeEach(() => {
 });
 
 describe("waitlist unsubscribed page", () => {
-  it("renders the real unsubscribe confirmation by default", () => {
-    const markup = renderToStaticMarkup(<WaitlistUnsubscribedPage />);
+  it("renders the real unsubscribe confirmation by default", async () => {
+    const markup = renderToStaticMarkup(await WaitlistUnsubscribedPage({}));
 
     expect(mocks.noStore).toHaveBeenCalled();
     expect(markup).toContain("You’ve been unsubscribed");
@@ -31,9 +31,11 @@ describe("waitlist unsubscribed page", () => {
     expect(markup).not.toContain("No waitlist preferences were changed");
   });
 
-  it("renders an explicit non-mutating state for test-email previews", () => {
+  it("renders an explicit non-mutating state for test-email previews", async () => {
     const markup = renderToStaticMarkup(
-      <WaitlistUnsubscribedPage searchParams={{ preview: "1" }} />
+      await WaitlistUnsubscribedPage({
+        searchParams: Promise.resolve({ preview: "1" }),
+      })
     );
 
     expect(markup).toContain("Unsubscribe preview");

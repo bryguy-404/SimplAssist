@@ -23,7 +23,7 @@ beforeEach(() => {
 });
 describe("historical agreement downloads", () => {
   it("returns full historical text and submission details without a subscription requirement", async () => {
-    const response = await customerDownload(request("?download=1&businessId=foreign"), { params: { agreementId: recordId } });
+    const response = await customerDownload(request("?download=1&businessId=foreign"), { params: Promise.resolve({ agreementId: recordId }) });
     expect(response.status).toBe(200);
     expect(mocks.read).toHaveBeenCalledWith("owned-business", recordId);
     expect(response.headers.get("Content-Disposition")).toContain("attachment");
@@ -36,20 +36,20 @@ describe("historical agreement downloads", () => {
   });
   it("does not reveal a record outside the authorized business", async () => {
     mocks.read.mockResolvedValue(null);
-    expect((await customerDownload(request(), { params: { agreementId: recordId } })).status).toBe(404);
+    expect((await customerDownload(request(), { params: Promise.resolve({ agreementId: recordId }) })).status).toBe(404);
   });
   it("requires sign-in before reading any customer record", async () => {
     mocks.access.mockResolvedValue({ ok: false, response: NextResponse.json({}, { status: 401 }) });
-    expect((await customerDownload(request(), { params: { agreementId: recordId } })).status).toBe(401);
+    expect((await customerDownload(request(), { params: Promise.resolve({ agreementId: recordId }) })).status).toBe(401);
     expect(mocks.read).not.toHaveBeenCalled();
   });
   it("requires the admin gate for owner downloads", async () => {
     mocks.admin.mockResolvedValue(null);
-    expect((await adminDownload(request(), { params: { businessId: "owned-business", agreementId: recordId } })).status).toBe(401);
+    expect((await adminDownload(request(), { params: Promise.resolve({ businessId: "owned-business", agreementId: recordId }) })).status).toBe(401);
     expect(mocks.read).not.toHaveBeenCalled();
   });
   it("serves the same saved record to the authorized admin", async () => {
-    const response = await adminDownload(request(), { params: { businessId: "owned-business", agreementId: recordId } });
+    const response = await adminDownload(request(), { params: Promise.resolve({ businessId: "owned-business", agreementId: recordId }) });
     expect(response.status).toBe(200); expect(await response.text()).toContain(html);
     expect(response.headers.get("Cache-Control")).toContain("no-transform");
     expect(mocks.read).toHaveBeenCalledWith("owned-business", recordId);
@@ -57,6 +57,6 @@ describe("historical agreement downloads", () => {
   it("refuses a corrupted archived document", async () => {
     const original = await mocks.read(); original.document.terms_html = "corrupted";
     mocks.read.mockResolvedValue(original);
-    expect((await customerDownload(request(), { params: { agreementId: recordId } })).status).toBe(503);
+    expect((await customerDownload(request(), { params: Promise.resolve({ agreementId: recordId }) })).status).toBe(503);
   });
 });

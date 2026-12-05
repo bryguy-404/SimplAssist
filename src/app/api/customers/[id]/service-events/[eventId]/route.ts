@@ -7,8 +7,9 @@ import {
 import { serviceEvent } from "@/lib/customers/service.server";
 export async function PATCH(
   request: Request,
-  { params }: { params: { id: string; eventId: string } },
+  props: { params: Promise<{ id: string; eventId: string }> }
 ) {
+  const params = await props.params;
   return customerRoute(true, async (scope) => ({
     serviceEvent: await serviceEvent(
       scope,

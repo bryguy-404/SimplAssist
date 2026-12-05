@@ -48,11 +48,12 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
-export default async function SupportPage({
-  searchParams,
-}: {
-  searchParams: { category?: string };
-}) {
+export default async function SupportPage(
+  props: {
+    searchParams: Promise<{ category?: string }>;
+  }
+) {
+  const searchParams = await props.searchParams;
   const [{ brand }, workspace] = await Promise.all([
     getRequestBrand(),
     getOptionalWorkspaceRouteAccess(),

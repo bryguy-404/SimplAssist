@@ -8,14 +8,12 @@ import {
 } from "@/lib/website-scans/http.server";
 import { loadWebsiteScan } from "@/lib/website-scans/ownerRepository.server";
 
-export async function GET(
-  _request: Request,
-  { params }: { params: { scanId: string } },
-) {
+export async function GET(_request: Request, props: { params: Promise<{ scanId: string }> }) {
   const workspace = await requireWorkspaceRouteAccess();
   if (!workspace.ok) {
     return markWebsiteScanResponseNoStore(workspace.response);
   }
+  const params = await props.params;
 
   const parsedId = websiteScanIdSchema.safeParse(params.scanId);
   if (!parsedId.success) {

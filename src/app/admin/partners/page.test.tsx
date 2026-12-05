@@ -120,7 +120,7 @@ describe("AdminPartnersPage", () => {
 
   it("reveals the existing create form only for scalar create=1", async () => {
     const html = renderToStaticMarkup(
-      await AdminPartnersPage({ searchParams: { create: "1" } }),
+      await AdminPartnersPage({ searchParams: Promise.resolve({ create: "1" }) }),
     );
 
     expect(html).toContain('href="/admin/partners"');
@@ -139,7 +139,7 @@ describe("AdminPartnersPage", () => {
     ["a single-item array", { create: ["1"] }],
   ])("keeps the create form hidden for %s", async (_label, searchParams) => {
     const html = renderToStaticMarkup(
-      await AdminPartnersPage({ searchParams }),
+      await AdminPartnersPage({ searchParams: Promise.resolve(searchParams) }),
     );
 
     expect(html).toContain(

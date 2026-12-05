@@ -98,7 +98,7 @@ describe("SetPasswordPage", () => {
       });
 
       const html = renderToStaticMarkup(
-        await SetPasswordPage({ searchParams: { mode: "reset" } }),
+        await SetPasswordPage({ searchParams: Promise.resolve({ mode: "reset" }) }),
       );
 
       expect(html).toContain("Create password form: reset");
@@ -110,7 +110,7 @@ describe("SetPasswordPage", () => {
   it("renders only the exact public invalid-link state before auth access", async () => {
     const html = renderToStaticMarkup(
       await SetPasswordPage({
-        searchParams: { mode: "reset", status: "invalid-link" },
+        searchParams: Promise.resolve({ mode: "reset", status: "invalid-link" }),
       }),
     );
 
@@ -126,7 +126,7 @@ describe("SetPasswordPage", () => {
     mocks.verifyPasswordResetIntent.mockReturnValue(false);
 
     const html = renderToStaticMarkup(
-      await SetPasswordPage({ searchParams: { mode: "reset" } }),
+      await SetPasswordPage({ searchParams: Promise.resolve({ mode: "reset" }) }),
     );
 
     expect(html).toContain("This link has expired —");
@@ -156,7 +156,9 @@ describe("SetPasswordPage", () => {
         hostKind: "canonical",
       });
 
-      await expect(SetPasswordPage({ searchParams })).rejects.toThrow(
+      await expect(
+        SetPasswordPage({ searchParams: Promise.resolve(searchParams) }),
+      ).rejects.toThrow(
         "redirect:/dashboard",
       );
       expect(mocks.requirePasswordSetupPageAccess).toHaveBeenCalledOnce();

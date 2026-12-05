@@ -89,7 +89,7 @@ describe("AdminPartnerDetailPage", () => {
   it("authorizes before its exact service-role read and renders the DNS checklist", async () => {
     const html = renderToStaticMarkup(
       await AdminPartnerDetailPage({
-        params: { partnerId: "10000000-0000-4000-a000-000000000043" },
+        params: Promise.resolve({ partnerId: "10000000-0000-4000-a000-000000000043" }),
       }),
     );
 
@@ -125,7 +125,7 @@ describe("AdminPartnerDetailPage", () => {
 
     await expect(
       AdminPartnerDetailPage({
-        params: { partnerId: "10000000-0000-4000-a000-000000000043" },
+        params: Promise.resolve({ partnerId: "10000000-0000-4000-a000-000000000043" }),
       }),
     ).rejects.toThrow("NOT_FOUND");
     expect(mocks.notFound).toHaveBeenCalledOnce();
@@ -133,7 +133,7 @@ describe("AdminPartnerDetailPage", () => {
 
   it("authorizes, then rejects a malformed partner id before the service-role query", async () => {
     await expect(
-      AdminPartnerDetailPage({ params: { partnerId: "not-a-uuid" } }),
+      AdminPartnerDetailPage({ params: Promise.resolve({ partnerId: "not-a-uuid" }) }),
     ).rejects.toThrow("NOT_FOUND");
 
     expect(mocks.requireAdminUser).toHaveBeenCalledOnce();

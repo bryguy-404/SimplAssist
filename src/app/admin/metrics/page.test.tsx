@@ -133,7 +133,7 @@ describe("AdminMetricsPage", () => {
     expectedFilters,
   ) => {
     const html = renderToStaticMarkup(
-      await AdminMetricsPage({ searchParams: { ...searchParams } }),
+      await AdminMetricsPage({ searchParams: Promise.resolve({ ...searchParams }) }),
     );
 
     expect(mocks.requireAdminUser).toHaveBeenCalledOnce();
@@ -173,11 +173,11 @@ describe("AdminMetricsPage", () => {
 
     renderToStaticMarkup(
       await AdminMetricsPage({
-        searchParams: {
+        searchParams: Promise.resolve({
           month: "2026-07",
           scope: "partner",
           partner: PARTNER_ID,
-        },
+        }),
       }),
     );
 
@@ -223,7 +223,7 @@ describe("AdminMetricsPage", () => {
 
     renderToStaticMarkup(
       await AdminMetricsPage({
-        searchParams: { month: "2026-07", scope: "all" },
+        searchParams: Promise.resolve({ month: "2026-07", scope: "all" }),
       }),
     );
 
@@ -260,7 +260,7 @@ describe("AdminMetricsPage", () => {
 
     renderToStaticMarkup(
       await AdminMetricsPage({
-        searchParams: { month: "2026-07", scope: "all" },
+        searchParams: Promise.resolve({ month: "2026-07", scope: "all" }),
       }),
     );
 
@@ -291,7 +291,7 @@ describe("AdminMetricsPage", () => {
 
     const html = renderToStaticMarkup(
       await AdminMetricsPage({
-        searchParams: { month: "2026-07", scope: "all" },
+        searchParams: Promise.resolve({ month: "2026-07", scope: "all" }),
       }),
     );
 
@@ -315,7 +315,7 @@ describe("AdminMetricsPage", () => {
 
     const html = renderToStaticMarkup(
       await AdminMetricsPage({
-        searchParams: { month: "2026-07", scope: "all" },
+        searchParams: Promise.resolve({ month: "2026-07", scope: "all" }),
       }),
     );
 
@@ -339,7 +339,7 @@ describe("AdminMetricsPage", () => {
 
     await expect(
       AdminMetricsPage({
-        searchParams: { month: "2026-07", scope: "all" },
+        searchParams: Promise.resolve({ month: "2026-07", scope: "all" }),
       }),
     ).rejects.toBe(authError);
 
@@ -355,7 +355,7 @@ describe("AdminMetricsPage", () => {
 
     await expect(
       AdminMetricsPage({
-        searchParams: { month: "2026-07", scope: "all" },
+        searchParams: Promise.resolve({ month: "2026-07", scope: "all" }),
       }),
     ).rejects.toBe(unexpected);
     expect(mocks.loadBusinessOptionGroups).not.toHaveBeenCalled();

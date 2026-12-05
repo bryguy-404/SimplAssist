@@ -36,7 +36,9 @@ function formSubmit(input: Record<string, string>, onBusyChange = vi.fn()) {
     customerId: "customer-id",
     onBusyChange,
   });
-  const form = (component.props.children as ReactElement[]).find(
+  const form = (component.props.children as ReactElement<{
+    onSubmit: (event: FormEvent<HTMLFormElement>) => unknown;
+  }>[]).find(
     (child) => child?.type === "form",
   )!;
   return form.props.onSubmit({

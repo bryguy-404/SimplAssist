@@ -35,7 +35,7 @@ import {
 } from "@/lib/theme-v2/theme";
 
 type BillingPageProps = {
-  searchParams?: Record<string, string | string[] | undefined>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 };
 
 type ChatOnlyAIReplyUsage =
@@ -53,8 +53,9 @@ type ChatOnlyAIReplyUsage =
     }
   | { status: "unavailable" };
 
-export default async function BillingPage({ searchParams }: BillingPageProps) {
+export default async function BillingPage(props: BillingPageProps) {
   await requireWorkspacePageAccess();
+  const searchParams = await props.searchParams;
   const context = await getDashboardBusinessContext();
   if (context.status === "unauthenticated") redirect("/login");
   if (context.status !== "resolved") redirect("/onboarding");

@@ -335,7 +335,7 @@ describe("admin client provisioning routes", () => {
   it("defaults retry to a fresh admin-only link", async () => {
     const response = await retryClient(
       request(`/api/admin/clients/${JOB_ID}/retry`, {}),
-      { params: { provisioningId: JOB_ID } },
+      { params: Promise.resolve({ provisioningId: JOB_ID }) },
     );
 
     expect(mocks.retryPartnerClientProvisioning).toHaveBeenCalledWith(
@@ -350,7 +350,7 @@ describe("admin client provisioning routes", () => {
   it("rejects an invalid retry ID without touching the service", async () => {
     const response = await retryClient(
       request("/api/admin/clients/not-a-uuid/retry", {}),
-      { params: { provisioningId: "not-a-uuid" } },
+      { params: Promise.resolve({ provisioningId: "not-a-uuid" }) },
     );
 
     expect(response.status).toBe(404);
@@ -361,7 +361,7 @@ describe("admin client provisioning routes", () => {
   it("uses the explicit send endpoint for a fresh setup email", async () => {
     const response = await sendSetup(
       request(`/api/admin/clients/${JOB_ID}/send-setup`, {}),
-      { params: { provisioningId: JOB_ID } },
+      { params: Promise.resolve({ provisioningId: JOB_ID }) },
     );
 
     expect(mocks.sendPartnerClientSetupEmail).toHaveBeenCalledWith(
@@ -379,7 +379,7 @@ describe("admin client provisioning routes", () => {
   it("rejects unexpected send-setup fields", async () => {
     const response = await sendSetup(
       request(`/api/admin/clients/${JOB_ID}/send-setup`, { token: "attacker" }),
-      { params: { provisioningId: JOB_ID } },
+      { params: Promise.resolve({ provisioningId: JOB_ID }) },
     );
 
     expect(response.status).toBe(400);

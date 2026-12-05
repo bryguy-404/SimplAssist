@@ -13,10 +13,11 @@ import {
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { provisioningId: string } },
+  props: { params: Promise<{ provisioningId: string }> }
 ) {
   const authorization = await authorizeAdminMutation(request);
   if ("response" in authorization) return authorization.response;
+  const params = await props.params;
 
   const id = provisioningIdSchema.safeParse(params.provisioningId);
   if (!id.success) {

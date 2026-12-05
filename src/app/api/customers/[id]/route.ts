@@ -10,8 +10,9 @@ import {
 } from "@/lib/customers/service.server";
 import { z } from "zod";
 export const dynamic = "force-dynamic";
-type Context = { params: { id: string } };
-export async function GET(request: Request, { params }: Context) {
+type Context = { params: Promise<{ id: string }> };
+export async function GET(request: Request, props: Context) {
+  const params = await props.params;
   return customerRoute(false, (scope) =>
     getCustomer(
       scope,
@@ -25,7 +26,8 @@ export async function GET(request: Request, { params }: Context) {
     ),
   );
 }
-export async function PATCH(request: Request, { params }: Context) {
+export async function PATCH(request: Request, props: Context) {
+  const params = await props.params;
   return customerRoute(true, async (scope) => ({
     customer: await saveCustomer(
       scope,
@@ -34,7 +36,8 @@ export async function PATCH(request: Request, { params }: Context) {
     ),
   }));
 }
-export async function DELETE(_request: Request, { params }: Context) {
+export async function DELETE(_request: Request, props: Context) {
+  const params = await props.params;
   return customerRoute(true, async (scope) => {
     await deleteCustomer(scope, customerId(params.id));
     return { deleted: true };

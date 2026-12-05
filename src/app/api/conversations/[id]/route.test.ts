@@ -61,7 +61,7 @@ function bulk(ids: unknown) {
   }));
 }
 function single(id: string) {
-  return singleDelete(new NextRequest(`http://localhost/api/conversations/${id}`, { method: "DELETE" }), { params: { id } });
+  return singleDelete(new NextRequest(`http://localhost/api/conversations/${id}`, { method: "DELETE" }), { params: Promise.resolve({ id }) });
 }
 
 beforeEach(() => {

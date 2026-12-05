@@ -1,7 +1,8 @@
 import { PulsingDot } from "@/components/ui/pulsing-dot";
 import { body, darkAmbient, lightAmbient, pageShell } from "@/lib/theme-v2/theme";
 
-export default function Loading() {
+/** The full-screen "Loading…" placeholder shown while a private page loads. */
+export function RouteLoading() {
   return (
     <div
       className={`${pageShell} isolate flex min-h-screen flex-col items-center justify-center gap-2`}

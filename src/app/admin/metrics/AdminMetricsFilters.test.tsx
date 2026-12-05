@@ -70,10 +70,13 @@ describe("AdminMetricsFilters", () => {
       />,
     );
 
-    expect(html).toContain(
-      '<form action="/admin/metrics" method="get" aria-label="Filter monthly metrics"',
+    // Attribute order differs between React versions, so match each one on its own.
+    expect(html).toMatch(
+      /<form(?=[^>]*\saction="\/admin\/metrics")(?=[^>]*\smethod="get")(?=[^>]*\saria-label="Filter monthly metrics")/,
     );
-    expect(html).toContain('type="month" name="month" required=""');
+    expect(html).toMatch(
+      /<input(?=[^>]*\stype="month")(?=[^>]*\sname="month")(?=[^>]*\srequired="")/,
+    );
     expect(html).toContain('value="2026-08"');
     expect(html).toContain('name="scope"');
     expect(html).toContain('<option value="all" selected="">All</option>');

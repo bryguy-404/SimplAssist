@@ -139,6 +139,11 @@ describe("richer-scan Firecrawl normalization", () => {
     });
     const result = await provider.retryFailedPages("job-1", "https://8.8.8.8", new Set());
     expect(scrape).toHaveBeenCalledOnce();
+    // One bounded request: the SDK must not wait and retry on its own.
+    expect(scrape).toHaveBeenCalledWith(
+      "https://8.8.8.8/services",
+      expect.objectContaining({ timeout: 30_000, autoResume: false })
+    );
     expect(result).toMatchObject({
       failedCount: 0,
       failedUrls: [],

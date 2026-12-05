@@ -25,7 +25,7 @@ import * as route from "./route";
 
 const PARTNER_ID = "10000000-0000-4000-a000-000000000043";
 const ADMIN_ID = "10000000-0000-4000-a000-000000000099";
-const context = { params: { partnerId: PARTNER_ID } };
+const context = { params: Promise.resolve({ partnerId: PARTNER_ID }) };
 
 const colors = {
   primary: "#ea580c",
@@ -536,7 +536,7 @@ describe("/api/admin/partners/[partnerId]", () => {
 
   it("returns 404 for an invalid id before touching the database", async () => {
     const response = await route.GET(getRequest(), {
-      params: { partnerId: "not-a-uuid" },
+      params: Promise.resolve({ partnerId: "not-a-uuid" }),
     });
 
     expect(response.status).toBe(404);

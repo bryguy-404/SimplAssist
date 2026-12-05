@@ -16,13 +16,13 @@ describe("reviews page access", () => {
     expect(mocks.access).toHaveBeenCalledOnce(); expect(mocks.workspace).not.toHaveBeenCalled();
   });
   it("preserves a customer deep link without accepting a query-supplied business", async () => {
-    renderToStaticMarkup(await ReviewsPage({ searchParams: { customer: "customer-id" } }));
+    renderToStaticMarkup(await ReviewsPage({ searchParams: Promise.resolve({ customer: "customer-id" }) }));
     expect(mocks.enabled).toHaveBeenCalledWith("business");
-    expect(mocks.workspace).toHaveBeenCalledWith(expect.objectContaining({ ownerEmail: "owner@example.com", initialCustomerId: "customer-id", smsEnabled: false }), expect.anything());
+    expect(mocks.workspace).toHaveBeenCalledWith(expect.objectContaining({ ownerEmail: "owner@example.com", initialCustomerId: "customer-id", smsEnabled: false }), undefined);
   });
   it("opens the settings tab from a benefit-card link", async () => {
-    renderToStaticMarkup(await ReviewsPage({ searchParams: { tab: "settings" } }));
-    expect(mocks.workspace).toHaveBeenCalledWith(expect.objectContaining({ initialTab: "settings" }), expect.anything());
+    renderToStaticMarkup(await ReviewsPage({ searchParams: Promise.resolve({ tab: "settings" }) }));
+    expect(mocks.workspace).toHaveBeenCalledWith(expect.objectContaining({ initialTab: "settings" }), undefined);
   });
   it("applies workspace access before reading business review settings", async () => {
     mocks.access.mockRejectedValue(new Error("workspace denied"));

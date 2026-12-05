@@ -15,12 +15,13 @@ export const dynamic = "force-dynamic";
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-export default async function AdminPartnerDetailPage({
-  params,
-}: {
-  params: { partnerId: string };
-}) {
+export default async function AdminPartnerDetailPage(
+  props: {
+    params: Promise<{ partnerId: string }>;
+  }
+) {
   await requireAdminUser();
+  const params = await props.params;
 
   if (!UUID.test(params.partnerId)) notFound();
 

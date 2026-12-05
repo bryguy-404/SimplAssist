@@ -34,7 +34,7 @@ function previewRequestBrand(brand: PublicBrand): RequestBrand {
 
 async function resolveRequestBrand(): Promise<RequestBrand> {
   noStore();
-  const requestHeaders = headers();
+  const requestHeaders = await headers();
 
   // Middleware strips this client-controlled header on every request and
   // restores it only after authoritative admin-channel authorization.

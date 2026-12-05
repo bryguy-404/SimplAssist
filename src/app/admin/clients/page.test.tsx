@@ -94,14 +94,14 @@ describe("AdminClientsPage", () => {
   });
 
   it("selects dismissed history only for one exact dismissed view value", async () => {
-    await AdminClientsPage({ searchParams: { view: "dismissed" } });
+    await AdminClientsPage({ searchParams: Promise.resolve({ view: "dismissed" }) });
     expect(mocks.listRecords).toHaveBeenLastCalledWith("dismissed");
 
-    await AdminClientsPage({ searchParams: { view: "Dismissed" } });
+    await AdminClientsPage({ searchParams: Promise.resolve({ view: "Dismissed" }) });
     expect(mocks.listRecords).toHaveBeenLastCalledWith("current");
 
     await AdminClientsPage({
-      searchParams: { view: ["dismissed", "current"] },
+      searchParams: Promise.resolve({ view: ["dismissed", "current"] }),
     });
     expect(mocks.listRecords).toHaveBeenLastCalledWith("current");
   });

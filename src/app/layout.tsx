@@ -5,6 +5,8 @@ import { BrandPreviewBanner } from "@/components/branding/BrandPreviewBanner";
 import { BrandProvider } from "@/components/branding/BrandProvider";
 import { ThemeProvider } from "@/components/theme-provider";
 import { ToastProvider } from "@/components/ui/Toast";
+import { RouteLoading } from "@/components/ui/route-loading";
+import { RouteLoadingBoundary } from "@/components/ui/route-loading-boundary";
 import { buildBrandCssProperties } from "@/lib/branding/cssVariables.server";
 import { getRequestBrand } from "@/lib/branding/requestBrand.server";
 import { WebsiteAnalytics } from "@/components/marketing/website-analytics";
@@ -105,7 +107,11 @@ export default async function RootLayout({
             disableTransitionOnChange
           >
             <BrandPreviewBanner />
-            <ToastProvider>{children}</ToastProvider>
+            <ToastProvider>
+              <RouteLoadingBoundary fallback={<RouteLoading />}>
+                {children}
+              </RouteLoadingBoundary>
+            </ToastProvider>
             {requestBrand.source === "default" && !requestBrand.isPreview &&
               process.env.GOOGLE_ANALYTICS_MEASUREMENT_ID ? (
                 <WebsiteAnalytics measurementId={process.env.GOOGLE_ANALYTICS_MEASUREMENT_ID} />

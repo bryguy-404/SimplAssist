@@ -12,12 +12,13 @@ export const metadata: Metadata = {
   referrer: "no-referrer",
 };
 
-export default function WaitlistUnsubscribedPage({
-  searchParams,
-}: {
-  searchParams?: { preview?: string | string[] };
-}) {
+export default async function WaitlistUnsubscribedPage(
+  props: {
+    searchParams?: Promise<{ preview?: string | string[] }>;
+  }
+) {
   noStore();
+  const searchParams = await props.searchParams;
   const preview = searchParams?.preview === "1";
 
   return (

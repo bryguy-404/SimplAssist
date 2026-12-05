@@ -99,10 +99,10 @@ describe("ContactsPage", () => {
   it("opens the gated customer workspace without loading all contacts or conversations", async () => {
     mocks.customerWorkspaceEnabled.mockReturnValue(true);
     mocks.getDashboardBusinessContext.mockResolvedValue({ status: "resolved", supabase: { from: mocks.from }, user: { id: "user-1" }, business: { id: BUSINESS_ID } });
-    renderToStaticMarkup(await ContactsPage({ searchParams: { contact: CONTACT.id } }));
+    renderToStaticMarkup(await ContactsPage({ searchParams: Promise.resolve({ contact: CONTACT.id }) }));
     expect(mocks.requireWorkspacePageAccess).toHaveBeenCalledOnce();
     expect(mocks.from).not.toHaveBeenCalled();
-    expect(mocks.customersWorkspace).toHaveBeenCalledWith(expect.objectContaining({ initialSelectedId: CONTACT.id, reviewsEnabled: false }), expect.anything());
+    expect(mocks.customersWorkspace).toHaveBeenCalledWith(expect.objectContaining({ initialSelectedId: CONTACT.id, reviewsEnabled: false }), undefined);
     expect(mocks.customerWorkspaceEnabled).toHaveBeenCalledWith(BUSINESS_ID);
   });
 
@@ -110,8 +110,8 @@ describe("ContactsPage", () => {
     mocks.customerWorkspaceEnabled.mockReturnValue(true);
     mocks.reviewsEnabled.mockReturnValue(true);
     mocks.getDashboardBusinessContext.mockResolvedValue({ status: "resolved", supabase: { from: mocks.from }, user: { id: "user-1" }, business: { id: BUSINESS_ID } });
-    renderToStaticMarkup(await ContactsPage({ searchParams: { contact: [CONTACT.id] } }));
-    expect(mocks.customersWorkspace).toHaveBeenCalledWith(expect.objectContaining({ initialSelectedId: undefined, reviewsEnabled: true }), expect.anything());
+    renderToStaticMarkup(await ContactsPage({ searchParams: Promise.resolve({ contact: [CONTACT.id] }) }));
+    expect(mocks.customersWorkspace).toHaveBeenCalledWith(expect.objectContaining({ initialSelectedId: undefined, reviewsEnabled: true }), undefined);
     expect(mocks.reviewsEnabled).toHaveBeenCalledWith(BUSINESS_ID);
   });
 
@@ -120,10 +120,10 @@ describe("ContactsPage", () => {
     mocks.from.mockReturnValueOnce(query({ data: [], error: null }))
       .mockReturnValueOnce(query({ data: [], error: null })).mockReturnValueOnce(selected);
     mocks.getDashboardBusinessContext.mockResolvedValue({ status: "resolved", supabase: { from: mocks.from }, user: { id: "user-1" }, business: { id: BUSINESS_ID } });
-    renderToStaticMarkup(await ContactsPage({ searchParams: { contact: CONTACT.id } }));
+    renderToStaticMarkup(await ContactsPage({ searchParams: Promise.resolve({ contact: CONTACT.id }) }));
     expect(selected.eq.mock.calls).toEqual([["business_id", BUSINESS_ID], ["id", CONTACT.id]]);
     expect(selected.maybeSingle).toHaveBeenCalledOnce();
-    expect(mocks.contactsTable).toHaveBeenCalledWith(expect.objectContaining({ contacts: [{ ...CONTACT, conversation_count: 0 }], initialSelectedId: CONTACT.id }), expect.anything());
+    expect(mocks.contactsTable).toHaveBeenCalledWith(expect.objectContaining({ contacts: [{ ...CONTACT, conversation_count: 0 }], initialSelectedId: CONTACT.id }), undefined);
   });
 
   it.each([{ data: null, error: null }, { data: null, error: { message: "lookup failed" } }])("does not display a foreign, deleted or unreadable deep-linked contact", async (result) => {
@@ -131,15 +131,15 @@ describe("ContactsPage", () => {
     mocks.from.mockReturnValueOnce(query({ data: [], error: null }))
       .mockReturnValueOnce(query({ data: [], error: null })).mockReturnValueOnce(selected);
     mocks.getDashboardBusinessContext.mockResolvedValue({ status: "resolved", supabase: { from: mocks.from }, user: { id: "user-1" }, business: { id: BUSINESS_ID } });
-    renderToStaticMarkup(await ContactsPage({ searchParams: { contact: "foreign-contact" } }));
+    renderToStaticMarkup(await ContactsPage({ searchParams: Promise.resolve({ contact: "foreign-contact" }) }));
     expect(selected.eq).toHaveBeenCalledWith("business_id", BUSINESS_ID);
-    expect(mocks.contactsTable).toHaveBeenCalledWith(expect.objectContaining({ contacts: [] }), expect.anything());
+    expect(mocks.contactsTable).toHaveBeenCalledWith(expect.objectContaining({ contacts: [] }), undefined);
   });
 
   it("does not repeat a contact lookup when the selected contact is already in the list", async () => {
     mocks.from.mockReturnValueOnce(query({ data: [CONTACT], error: null })).mockReturnValueOnce(query({ data: [], error: null }));
     mocks.getDashboardBusinessContext.mockResolvedValue({ status: "resolved", supabase: { from: mocks.from }, user: { id: "user-1" }, business: { id: BUSINESS_ID } });
-    renderToStaticMarkup(await ContactsPage({ searchParams: { contact: CONTACT.id } }));
+    renderToStaticMarkup(await ContactsPage({ searchParams: Promise.resolve({ contact: CONTACT.id }) }));
     expect(mocks.from).toHaveBeenCalledTimes(2);
   });
   it("keeps the full-row contact query and supplies authoritative lead columns to both surfaces", async () => {
@@ -172,14 +172,14 @@ describe("ContactsPage", () => {
 
     expect(mocks.contactStats).toHaveBeenCalledWith(
       expect.objectContaining({ contacts: [CONTACT] }),
-      expect.anything()
+      undefined
     );
     expect(mocks.contactsTable).toHaveBeenCalledWith(
       expect.objectContaining({
         contacts: [{ ...CONTACT, conversation_count: 1 }],
         conversations: [CONVERSATION],
       }),
-      expect.anything()
+      undefined
     );
   });
 });

@@ -21,7 +21,7 @@ describe("scanner-safe public actions", () => {
   it("GET unsubscribe renders confirmation without writing", async () => {
     const response = await unsubscribeGet(
       new Request("https://simplassist.com"),
-      { params: { token: signReviewToken(id, "unsubscribe") } },
+      { params: Promise.resolve({ token: signReviewToken(id, "unsubscribe") }) },
     );
     expect(await response.text()).toContain('form method="post"');
     expect(mocks.rpc).not.toHaveBeenCalled();
@@ -33,21 +33,21 @@ describe("scanner-safe public actions", () => {
         method: "POST",
         body: "List-Unsubscribe=One-Click",
       }),
-      { params: { token: signReviewToken(id, "unsubscribe") } },
+      { params: Promise.resolve({ token: signReviewToken(id, "unsubscribe") }) },
     );
     expect(response.status).toBe(200);
     expect(mocks.rpc).toHaveBeenCalledWith("review_unsubscribe", { p_id: id });
   });
   it("GET verification cannot consume verification tokens", async () => {
     await verifyGet(new Request("https://simplassist.com"), {
-      params: { token: signReviewToken(id, "reply_to") },
+      params: Promise.resolve({ token: signReviewToken(id, "reply_to") }),
     });
     expect(mocks.rpc).not.toHaveBeenCalled();
   });
   it("rejects wrong action tokens before DB mutation", async () => {
     const response = await verifyPost(
       new Request("https://simplassist.com", { method: "POST" }),
-      { params: { token: signReviewToken(id, "review") } },
+      { params: Promise.resolve({ token: signReviewToken(id, "review") }) },
     );
     expect(response.status).toBe(400);
     expect(mocks.rpc).not.toHaveBeenCalled();

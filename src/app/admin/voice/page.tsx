@@ -6,12 +6,13 @@ import { VoicePilotControls } from "./VoicePilotControls";
 import { formatPhoneForDisplay } from "@/lib/phone/display";
 
 export const dynamic = "force-dynamic";
-export default async function VoicePilotPage({
-  searchParams,
-}: {
-  searchParams?: { page?: string };
-}) {
+export default async function VoicePilotPage(
+  props: {
+    searchParams?: Promise<{ page?: string }>;
+  }
+) {
   await requireAdminUser();
+  const searchParams = await props.searchParams;
   const page = Math.max(
     0,
     Math.min(10000, Number.parseInt(searchParams?.page || "0", 10) || 0),

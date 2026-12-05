@@ -20,13 +20,14 @@ import { AdminBackLink } from "../AdminBackLink";
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
-export default async function AdminClientsPage({
-  searchParams,
-}: {
-  searchParams?: { view?: string | string[] };
-}) {
+export default async function AdminClientsPage(
+  props: {
+    searchParams?: Promise<{ view?: string | string[] }>;
+  }
+) {
   noStore();
   await requireAdminUser();
+  const searchParams = await props.searchParams;
 
   const view =
     typeof searchParams?.view === "string" && searchParams.view === "dismissed"

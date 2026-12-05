@@ -15,12 +15,10 @@ import {
 
 const businessIdSchema = z.string().uuid();
 
-export async function POST(
-  request: NextRequest,
-  { params }: { params: { businessId: string } },
-) {
+export async function POST(request: NextRequest, props: { params: Promise<{ businessId: string }> }) {
   const authorization = await authorizeAdminMutation(request);
   if ("response" in authorization) return authorization.response;
+  const params = await props.params;
 
   const businessId = businessIdSchema.safeParse(params.businessId);
   if (!businessId.success) {

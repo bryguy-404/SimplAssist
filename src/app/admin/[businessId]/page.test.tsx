@@ -332,7 +332,7 @@ beforeEach(() => {
 
 describe("AdminBusinessPage account lifecycle rendering", () => {
   it("does not expose campaign retry when the server admission gate is disabled", async () => {
-    const html = renderToStaticMarkup(await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }));
+    const html = renderToStaticMarkup(await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }));
     expect(html).not.toContain("REVIEW_CAMPAIGN_RETRY_PANEL");
     expect(mocks.campaignRetryPanel).not.toHaveBeenCalled();
     expect(mocks.campaignRetryEnabled).toHaveBeenCalledWith(BUSINESS_ID);
@@ -340,13 +340,13 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
 
   it("renders the one-use campaign retry only for the exact configured business without passing private data", async () => {
     mocks.campaignRetryEnabled.mockImplementation((id: string) => id === BUSINESS_ID);
-    const html = renderToStaticMarkup(await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }));
+    const html = renderToStaticMarkup(await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }));
     expect(html).toContain("REVIEW_CAMPAIGN_RETRY_PANEL");
     expect(mocks.campaignRetryPanel).toHaveBeenCalledWith({ businessId: BUSINESS_ID });
   });
 
   it("keeps private shared setup hidden and avoids its reads when admission is off", async () => {
-    const html = renderToStaticMarkup(await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }));
+    const html = renderToStaticMarkup(await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }));
     expect(html).not.toContain("SHARED_REGISTRATION_FORM");
     expect(mocks.sharedContext).not.toHaveBeenCalled();
   });
@@ -368,7 +368,7 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
       }
       return query;
     });
-    const html = renderToStaticMarkup(await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }));
+    const html = renderToStaticMarkup(await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }));
     expect(mocks.sharedForm).toHaveBeenCalledWith({
       accounts: { sourceBusinessId: source, sourceOwnerId: sourceOwner, targetBusinessId: BUSINESS_ID, targetOwnerId: OWNER_ID },
       targetBusinessName: "Lifecycle Dental", membershipStatus: null,
@@ -381,14 +381,14 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
 
   it("does not expose shared controls if the exact source cannot be verified", async () => {
     mocks.sharedPilotEnabled.mockReturnValue(true);
-    const html = renderToStaticMarkup(await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }));
+    const html = renderToStaticMarkup(await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }));
     expect(html).not.toContain("SHARED_REGISTRATION_FORM");
     expect(mocks.sharedForm).not.toHaveBeenCalled();
   });
 
   it("never offers legacy brand attachment for an existing shared member when admissions are off", async () => {
     mocks.results.set("businesses", { data: storedBusiness({ shared_registration_id: "shared-registration" }), error: null });
-    const html = renderToStaticMarkup(await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }));
+    const html = renderToStaticMarkup(await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }));
     expect(html).toContain("This account uses a shared legal registration");
     expect(html).not.toContain("EXISTING_TELNYX_FORM");
     expect(html).not.toContain("SHARED_REGISTRATION_FORM");
@@ -401,7 +401,7 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
         error: null,
       });
       const html = renderToStaticMarkup(
-        await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }),
+        await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }),
       );
       expect(html).toContain('data-paid-upgrade-pending="true"');
     },
@@ -418,7 +418,7 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
       error: null,
     });
     const html = renderToStaticMarkup(
-      await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }),
+      await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }),
     );
     expect(html).toContain('data-paid-upgrade-pending="false"');
   });
@@ -426,14 +426,14 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
   it("withholds paid-upgrade recovery when the ledger read fails", async () => {
     mocks.results.set("chat_texting_upgrades", { data: null, error: { message: "unavailable" } });
     const html = renderToStaticMarkup(
-      await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }),
+      await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }),
     );
     expect(html).toContain('data-paid-upgrade-pending="false"');
   });
 
   it("renders a compact arrow Back control to the admin account list", async () => {
     const html = renderToStaticMarkup(
-      await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }),
+      await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }),
     );
     const backLink = html.match(/<a href="\/admin"[^>]*>[\s\S]*?<\/a>/)?.[0];
 
@@ -451,7 +451,7 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
     mocks.requireAdminUser.mockRejectedValue(new Error("NOT_FOUND"));
 
     await expect(
-      AdminBusinessPage({ params: { businessId: BUSINESS_ID } }),
+      AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }),
     ).rejects.toThrow("NOT_FOUND");
 
     expect(mocks.from).not.toHaveBeenCalled();
@@ -462,7 +462,7 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
 
   it("loads an active preview and renders the operational forms plus Danger Zone", async () => {
     const html = renderToStaticMarkup(
-      await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }),
+      await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }),
     );
 
     expect(mocks.requireAdminUser).toHaveBeenCalledOnce();
@@ -567,7 +567,7 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
     });
 
     const html = renderToStaticMarkup(
-      await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }),
+      await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }),
     );
 
     expect(html).toMatch(
@@ -589,7 +589,7 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
     });
 
     const html = renderToStaticMarkup(
-      await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }),
+      await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }),
     );
 
     expect(html).toContain("SMS_COMPLIANCE_CARD");
@@ -624,7 +624,7 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
     });
 
     const html = renderToStaticMarkup(
-      await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }),
+      await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }),
     );
 
     expect(html).toContain('data-has-ein="false"');
@@ -654,7 +654,7 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
     });
 
     const html = renderToStaticMarkup(
-      await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }),
+      await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }),
     );
 
     expect(html).toContain('data-direct-active-count="1"');
@@ -681,7 +681,7 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
     );
 
     const html = renderToStaticMarkup(
-      await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }),
+      await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }),
     );
 
     expect(mocks.from).toHaveBeenCalledTimes(1);
@@ -715,7 +715,7 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
     );
 
     const html = renderToStaticMarkup(
-      await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }),
+      await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }),
     );
 
     expect(mocks.from).toHaveBeenCalledTimes(1);
@@ -742,7 +742,7 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
     });
 
     const html = renderToStaticMarkup(
-      await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }),
+      await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }),
     );
 
     expect(mocks.buildRisk).toHaveBeenCalledWith(BUSINESS_ID);
@@ -782,7 +782,7 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
     ]);
 
     const html = renderToStaticMarkup(
-      await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }),
+      await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }),
     );
 
     expect(mocks.from).toHaveBeenCalledTimes(1);
@@ -812,7 +812,7 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
     mocks.loadActivity.mockRejectedValue(new Error("activity source failed"));
 
     const html = renderToStaticMarkup(
-      await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }),
+      await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }),
     );
 
     expect(html).toContain("Timeline unavailable");
@@ -861,7 +861,7 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
     );
 
     const html = renderToStaticMarkup(
-      await AdminBusinessPage({ params: { businessId: BUSINESS_ID } }),
+      await AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }),
     );
 
     expect(html).toContain("ADMIN_SERVICE_CONTROLS");
@@ -876,7 +876,7 @@ describe("AdminBusinessPage account lifecycle rendering", () => {
     });
 
     await expect(
-      AdminBusinessPage({ params: { businessId: BUSINESS_ID } }),
+      AdminBusinessPage({ params: Promise.resolve({ businessId: BUSINESS_ID }) }),
     ).rejects.toThrow("Failed to load admin account.");
     expect(mocks.loadHealth).not.toHaveBeenCalled();
     expect(mocks.loadActivity).not.toHaveBeenCalled();

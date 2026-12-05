@@ -8,7 +8,7 @@ vi.mock('@/lib/owner-booking-alerts/links.server', () => ({
 import { GET, HEAD } from './route';
 beforeEach(() => { vi.clearAllMocks(); mock.resolve.mockResolvedValue('https://app.partner.example/dashboard'); });
 it.each([GET, HEAD])('redirects navigation and previews without consuming a token or accepting next/host overrides', async (handler) => {
-  const response = await handler(new NextRequest('https://evil.example/booking-alerts/open/token?next=https://evil.example'), { params: { token: 'token' } });
+  const response = await handler(new NextRequest('https://evil.example/booking-alerts/open/token?next=https://evil.example'), { params: Promise.resolve({ token: 'token' }) });
   expect(response.status).toBe(303);
   expect(response.headers.get('location')).toBe('https://app.partner.example/dashboard');
   expect(response.headers.get('cache-control')).toContain('no-store');
@@ -17,6 +17,6 @@ it.each([GET, HEAD])('redirects navigation and previews without consuming a toke
 });
 it('keeps internal failures and identity out of the response', async () => {
   mock.resolve.mockRejectedValue(new Error('private recipient'));
-  const response = await GET(new NextRequest('https://simplassist.com/booking-alerts/open/token'), { params: { token: 'token' } });
+  const response = await GET(new NextRequest('https://simplassist.com/booking-alerts/open/token'), { params: Promise.resolve({ token: 'token' }) });
   expect(response.status).toBe(503); expect(await response.text()).not.toContain('private');
 });

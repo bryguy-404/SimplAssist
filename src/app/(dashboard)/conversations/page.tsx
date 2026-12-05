@@ -9,10 +9,13 @@ import { requireWorkspacePageAccess } from "@/lib/customer/workspaceRouteRespons
 import { readInboxPage } from "@/lib/conversations/inbox.server";
 export type { ConversationWithContact } from "@/lib/conversations/inbox";
 
-export default async function ConversationsPage({ searchParams }: {
-  searchParams?: { conversation?: string | string[]; folder?: string | string[] };
-}) {
+export default async function ConversationsPage(
+  props: {
+    searchParams?: Promise<{ conversation?: string | string[]; folder?: string | string[] }>;
+  }
+) {
   await requireWorkspacePageAccess();
+  const searchParams = await props.searchParams;
   const context = await getDashboardEntitledContext();
   if (context.status === "unauthenticated") redirect("/login");
   if (context.status !== "resolved") redirect("/onboarding");

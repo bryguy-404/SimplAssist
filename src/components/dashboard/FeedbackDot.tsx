@@ -36,7 +36,7 @@ export function FeedbackDot({ mood, scene, eager, listening, quip, nod, confetti
   /** Change this number to make the dot nod once. */
   nod: number;
   /** Where the cheer's confetti is drawn: a canvas covering the card. */
-  confetti: RefObject<HTMLCanvasElement>;
+  confetti: RefObject<HTMLCanvasElement | null>;
 }) {
   const dot = useRef<HTMLDivElement>(null);
   const eyes = useRef<HTMLSpanElement>(null);

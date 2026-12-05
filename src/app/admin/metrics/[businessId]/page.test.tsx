@@ -117,13 +117,13 @@ describe("AdminBusinessMetricsPage", () => {
   it("authenticates before loading normalized all-scope business metrics", async () => {
     const html = renderToStaticMarkup(
       await AdminBusinessMetricsPage({
-        params: { businessId: BUSINESS_ID.toUpperCase() },
-        searchParams: {
+        params: Promise.resolve({ businessId: BUSINESS_ID.toUpperCase() }),
+        searchParams: Promise.resolve({
           month: "2026-08",
           scope: "partner",
           partner: UNKNOWN_BUSINESS_ID,
           business: UNKNOWN_BUSINESS_ID,
-        },
+        }),
       }),
     );
 
@@ -154,8 +154,8 @@ describe("AdminBusinessMetricsPage", () => {
     vi.setSystemTime(new Date("2026-08-06T15:30:00.000Z"));
 
     await AdminBusinessMetricsPage({
-      params: { businessId: BUSINESS_ID },
-      searchParams: { month: "2026-99" },
+      params: Promise.resolve({ businessId: BUSINESS_ID }),
+      searchParams: Promise.resolve({ month: "2026-99" }),
     });
 
     expect(mocks.loadMetrics).toHaveBeenCalledWith({
@@ -171,7 +171,7 @@ describe("AdminBusinessMetricsPage", () => {
     vi.setSystemTime(new Date("2026-08-06T15:30:00.000Z"));
 
     await AdminBusinessMetricsPage({
-      params: { businessId: BUSINESS_ID },
+      params: Promise.resolve({ businessId: BUSINESS_ID }),
     });
 
     expect(mocks.loadMetrics).toHaveBeenCalledWith({
@@ -185,8 +185,8 @@ describe("AdminBusinessMetricsPage", () => {
   it("authenticates but does not broaden the read for an invalid business id", async () => {
     const html = renderToStaticMarkup(
       await AdminBusinessMetricsPage({
-        params: { businessId: "not-a-uuid" },
-        searchParams: { month: "2026-08" },
+        params: Promise.resolve({ businessId: "not-a-uuid" }),
+        searchParams: Promise.resolve({ month: "2026-08" }),
       }),
     );
 
@@ -208,8 +208,8 @@ describe("AdminBusinessMetricsPage", () => {
 
     const html = renderToStaticMarkup(
       await AdminBusinessMetricsPage({
-        params: { businessId: UNKNOWN_BUSINESS_ID },
-        searchParams: { month: "2026-08" },
+        params: Promise.resolve({ businessId: UNKNOWN_BUSINESS_ID }),
+        searchParams: Promise.resolve({ month: "2026-08" }),
       }),
     );
 
@@ -234,8 +234,8 @@ describe("AdminBusinessMetricsPage", () => {
 
     renderToStaticMarkup(
       await AdminBusinessMetricsPage({
-        params: { businessId: BUSINESS_ID },
-        searchParams: { month: "2026-08" },
+        params: Promise.resolve({ businessId: BUSINESS_ID }),
+        searchParams: Promise.resolve({ month: "2026-08" }),
       }),
     );
 
@@ -259,8 +259,8 @@ describe("AdminBusinessMetricsPage", () => {
 
       const html = renderToStaticMarkup(
         await AdminBusinessMetricsPage({
-          params: { businessId: BUSINESS_ID },
-          searchParams: { month: "2026-08" },
+          params: Promise.resolve({ businessId: BUSINESS_ID }),
+          searchParams: Promise.resolve({ month: "2026-08" }),
         }),
       );
 
@@ -278,8 +278,8 @@ describe("AdminBusinessMetricsPage", () => {
 
     await expect(
       AdminBusinessMetricsPage({
-        params: { businessId: BUSINESS_ID },
-        searchParams: { month: "2026-08" },
+        params: Promise.resolve({ businessId: BUSINESS_ID }),
+        searchParams: Promise.resolve({ month: "2026-08" }),
       }),
     ).rejects.toThrow("unexpected");
   });
@@ -289,8 +289,8 @@ describe("AdminBusinessMetricsPage", () => {
 
     await expect(
       AdminBusinessMetricsPage({
-        params: { businessId: BUSINESS_ID },
-        searchParams: { month: "2026-08" },
+        params: Promise.resolve({ businessId: BUSINESS_ID }),
+        searchParams: Promise.resolve({ month: "2026-08" }),
       }),
     ).rejects.toThrow("NOT_FOUND");
 

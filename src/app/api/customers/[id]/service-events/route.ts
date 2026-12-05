@@ -13,10 +13,8 @@ const input = z
     serviceDate: z.string().date().optional(),
   })
   .strict();
-export async function POST(
-  request: Request,
-  { params }: { params: { id: string } },
-) {
+export async function POST(request: Request, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
   return customerRoute(true, async (scope) => ({
     serviceEvent: await serviceEvent(
       scope,

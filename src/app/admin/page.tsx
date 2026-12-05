@@ -23,12 +23,9 @@ export const dynamic = "force-dynamic";
 
 const ACCOUNTS_PER_PAGE = 10;
 
-export default async function AdminPage(
-  {
-    searchParams,
-  }: { searchParams?: AdminAccountFilterSearchParams },
-) {
+export default async function AdminPage(props: { searchParams?: Promise<AdminAccountFilterSearchParams> }) {
   await requireAdminUser();
+  const searchParams = await props.searchParams;
 
   const filters = parseAdminAccountFilters(searchParams);
   const [records, partnerOptions] = await Promise.all([

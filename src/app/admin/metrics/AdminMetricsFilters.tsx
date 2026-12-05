@@ -158,6 +158,8 @@ export function AdminMetricsFilters({
         <button type="submit" className={primaryCtaCompactClass}>
           View metrics
         </button>
+        {/* A plain link on purpose: a full page load resets the native filter form. */}
+        {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
         <a href="/admin/metrics" className={secondaryCtaCompactClass}>
           Clear filters
         </a>

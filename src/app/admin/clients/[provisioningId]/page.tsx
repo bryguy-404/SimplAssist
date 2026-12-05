@@ -25,13 +25,14 @@ import { ClientProvisioningLifecycleActions } from "./ClientProvisioningLifecycl
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
-export default async function PartnerClientProvisioningDetailPage({
-  params,
-}: {
-  params: { provisioningId: string };
-}) {
+export default async function PartnerClientProvisioningDetailPage(
+  props: {
+    params: Promise<{ provisioningId: string }>;
+  }
+) {
   noStore();
   await requireAdminUser();
+  const params = await props.params;
 
   const id = provisioningIdSchema.safeParse(params.provisioningId);
   if (!id.success) notFound();

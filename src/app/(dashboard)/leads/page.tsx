@@ -49,8 +49,9 @@ interface MonthRange {
   timeZone: string;
 }
 
-export default async function LeadsPage({ searchParams }: { searchParams?: { lead?: string | string[] } }) {
+export default async function LeadsPage(props: { searchParams?: Promise<{ lead?: string | string[] }> }) {
   await requireWorkspacePageAccess();
+  const searchParams = await props.searchParams;
   const context = await getDashboardBusinessContext();
   if (context.status === "unauthenticated") redirect("/login");
   if (context.status !== "resolved") redirect("/onboarding");

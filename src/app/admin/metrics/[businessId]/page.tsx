@@ -18,14 +18,15 @@ import {
 
 export const dynamic = "force-dynamic";
 
-export default async function AdminBusinessMetricsPage({
-  params,
-  searchParams,
-}: {
-  params: { businessId: string };
-  searchParams?: AdminMetricsSearchParams;
-}) {
+export default async function AdminBusinessMetricsPage(
+  props: {
+    params: Promise<{ businessId: string }>;
+    searchParams?: Promise<AdminMetricsSearchParams>;
+  }
+) {
   await requireAdminUser();
+  const searchParams = await props.searchParams;
+  const params = await props.params;
 
   const filters = parseAdminMetricsFilters({
     month: searchParams?.month,

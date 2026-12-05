@@ -80,7 +80,7 @@ function mockBusinessLookup(
 
 async function renderPage(requestBrand: RequestBrand): Promise<string> {
   mocks.getRequestBrand.mockResolvedValue(requestBrand);
-  const page = await SupportPage({ searchParams: {} });
+  const page = await SupportPage({ searchParams: Promise.resolve({}) });
 
   return renderToStaticMarkup(
     <BrandProvider requestBrand={requestBrand}>{page}</BrandProvider>,
